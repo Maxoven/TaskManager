@@ -28,6 +28,7 @@
           <span class="logo-text">Помощник</span>
         </span>
         <div class="app-header-right">
+          <button class="header-toggle" id="share-btn" type="button" aria-pressed="false" hidden></button>
           <button class="header-toggle" id="toggle-screen" type="button" aria-pressed="false"></button>
           <button class="header-toggle" id="toggle-files" type="button" aria-pressed="false"></button>
           <button class="header-toggle" id="services-btn" type="button"></button>
@@ -42,14 +43,19 @@
         <div class="sidebar-top">
           <button class="btn-primary" id="new-chat" type="button"></button>
         </div>
-        <div class="sidebar-label">Прошлые разговоры</div>
-        <ul class="chat-list" id="chat-list"></ul>
+        <div class="sidebar-scroll">
+          <div class="sidebar-label" id="shared-label" hidden>Поделились со мной</div>
+          <ul class="chat-list" id="shared-list" hidden></ul>
+          <div class="sidebar-label">Прошлые разговоры</div>
+          <ul class="chat-list" id="chat-list"></ul>
+        </div>
       </aside>
       <div class="backdrop" id="backdrop"></div>
 
       <main class="chat">
+        <div class="share-bar" id="share-bar" hidden></div>
         <div class="feed" id="feed"><div class="feed-inner" id="feed-inner"></div></div>
-        <div class="composer-wrap">
+        <div class="composer-wrap" id="composer-wrap">
           <form class="composer" id="composer">
             <div class="composer-files file-chips" id="composer-files" hidden></div>
             <div class="composer-row">
@@ -108,6 +114,16 @@
       </div>
       <p class="modal-description">С чем помощник умеет работать от вашего имени. Подключённым сервисом он пользуется сам, когда вы просите.</p>
       <div id="services-body"></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="share-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="share-title">
+      <div class="modal-header">
+        <h2 id="share-title">Поделиться разговором</h2>
+        <button class="close-btn" id="share-close" type="button" aria-label="Закрыть"></button>
+      </div>
+      <div id="share-body"></div>
     </div>
   </div>
 

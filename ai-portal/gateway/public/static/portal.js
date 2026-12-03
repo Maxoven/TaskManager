@@ -26,6 +26,7 @@ const ICONS = {
   alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.2v.2"/>',
   mic: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>',
   chevron: '<path d="M6 9l6 6 6-6"/>',
+  share: '<circle cx="6.5" cy="12" r="2.5"/><circle cx="17.5" cy="6" r="2.5"/><circle cx="17.5" cy="18" r="2.5"/><path d="M8.7 10.8l6.6-3.6M8.7 13.2l6.6 3.6"/>',
   grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>'
 };
 const icon = (name, size = 16) =>
@@ -72,6 +73,9 @@ const state = {
   expanded: new Set(),
   panel: { open: false, tab: 'screen', autoOpened: false },
   filesDir: '',
+  shares: { mine: [], inbox: [] }, // чем делюсь я и чем поделились со мной
+  people: [],               // люди портала — с кем можно поделиться
+  shared: null,             // открыт чужой разговор (только чтение): { id, title, ownerName, updatedAt }
   asleep: false,            // рабочее место уснуло от простоя; разбудит первое действие человека
   model: savedModel()      // выбранная модель; у открытого разговора — та, что в нём
 };
@@ -150,6 +154,18 @@ async function oc(path, { method = 'GET', body, raw, full } = {}, retried = fals
   return !full && data && typeof data === 'object' && 'data' in data ? data.data : data;
 }
 
+// Запрос к API шлюза (сервисы, «поделиться»): ошибку отдаём готовой фразой для человека
+async function api(path, { method = 'GET', body } = {}, retried = false) {
+  const r = await fetch(path, {
+    method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined
+  });
+  if (r.status === 401) { toLogin(); throw new Error('Нужно войти'); }
+  if (r.status === 409 && !retried) { await onAsleep(); return api(path, { method, body }, true); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || 'Не получилось. Попробуйте ещё раз.');
+  return data;
+}
+
 // ─── Подписи шагов простым языком ───────────────────────────────────────────
 const host = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const base = (p) => String(p || '').split('/').filter(Boolean).pop() || '';
@@ -224,6 +240,15 @@ async function loadSessions() {
 }
 
 function renderSessions() {
+  // Чужие разговоры, которыми поделились, — отдельным списком сверху
+  const inbox = state.shares.inbox;
+  $('shared-label').hidden = $('shared-list').hidden = !inbox.length;
+  $('shared-list').replaceChildren(...inbox.map(s => el('li', { className: `chat-item${s.id === state.shared?.id ? ' active' : ''}${s.unread ? ' unread' : ''}` },
+    el('button', { className: 'chat-item-open chat-item-from-other', type: 'button', title: `${s.title} — ${s.ownerName}`, on: { click: () => openShared(s.id) } },
+      el('span', { className: 'chat-item-title', textContent: s.title }),
+      el('span', { className: 'chat-item-from', textContent: s.ownerName })),
+    s.unread ? el('span', { className: 'unread-dot', title: 'Новое', attrs: { role: 'img', 'aria-label': 'Новое' } }) : null)));
+
   const list = $('chat-list');
   if (!state.sessions.length) {
     list.replaceChildren(el('li', { className: 'chat-list-empty', textContent: 'Здесь появятся ваши разговоры' }));
@@ -231,8 +256,13 @@ function renderSessions() {
   }
   list.replaceChildren(...state.sessions.map(s => {
     const title = titleOf(s);
-    return el('li', { className: `chat-item${s.id === state.currentId ? ' active' : ''}` },
+    const shared = !!shareOf(s.id);
+    return el('li', { className: `chat-item${s.id === state.currentId ? ' active' : ''}${shared ? ' shared' : ''}` },
       el('button', { className: 'chat-item-open', type: 'button', title, on: { click: () => openSession(s.id) } }, el('span', { textContent: title })),
+      el('button', {
+        className: 'btn-icon chat-item-share', type: 'button', html: icon('share', 15), title: shared ? 'Вы делитесь этим разговором' : 'Поделиться',
+        attrs: { 'aria-label': shared ? `Вы делитесь разговором «${title}». Изменить` : `Поделиться разговором «${title}»` }, on: { click: () => openShare(s) }
+      }),
       el('button', {
         className: 'btn-icon chat-item-delete', type: 'button', html: icon('trash', 15),
         attrs: { 'aria-label': `Удалить разговор «${title}»` }, on: { click: () => deleteSession(s) }
@@ -244,6 +274,11 @@ async function deleteSession(s) {
   if (!confirm(`Удалить разговор «${titleOf(s)}»? Вернуть его будет нельзя.`)) return;
   try {
     await oc(`/session/${s.id}`, { method: 'DELETE' });
+    if (shareOf(s.id)) {
+      // Удалённым разговором больше не делимся
+      state.shares.mine = state.shares.mine.filter(x => x.sessionId !== s.id);
+      api(`/api/shares/session/${s.id}`, { method: 'DELETE' }).catch(() => {});
+    }
     if (s.id === state.currentId) newChat();
     await loadSessions();
   } catch { toast('Не получилось удалить. Попробуйте ещё раз.'); }
@@ -256,7 +291,7 @@ function resetTurn() {
 }
 
 function newChat() {
-  state.currentId = null; state.busy = false;
+  state.currentId = null; state.busy = false; state.shared = null;
   state.model = savedModel();
   renderModel();
   resetTurn();
@@ -265,7 +300,7 @@ function newChat() {
 }
 
 async function openSession(id) {
-  state.currentId = id; state.busy = false;
+  state.currentId = id; state.busy = false; state.shared = null;
   state.model = (modelOfSession(state.sessions.find(x => x.id === id)) || modelByKey(savedModel())).key;
   renderModel();
   resetTurn();
@@ -281,6 +316,8 @@ async function openSession(id) {
     state.busy = !!active?.[id];
     state.asks = Array.isArray(asks) ? asks : [];
     maybeShowScreen();
+    // Разговор мог дописаться, пока страница была закрыта, — освежаем копию у получателей
+    if (!state.busy) refreshShare(id);
   } catch { toast('Не получилось открыть разговор.'); }
   render(true);
 }
@@ -456,12 +493,13 @@ function welcome() {
 function render(forceBottom = false) {
   const feed = $('feed');
   const nearBottom = forceBottom || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
-  const empty = !state.currentId && !state.messages.length && !state.pendingUser;
+  const empty = !state.currentId && !state.shared && !state.messages.length && !state.pendingUser;
   $('feed-inner').replaceChildren(...(empty ? [welcome()] : buildFeed()));
   showImages();
   if (nearBottom) feed.scrollTop = feed.scrollHeight;
   $('stop-btn').hidden = !state.busy;
   $('send-btn').hidden = state.busy;
+  renderShareBar();
 }
 
 function setBusy(on, status) {
@@ -564,7 +602,7 @@ function autosize() {
 async function send(text) {
   if (recognition) stopDictation();
   text = String(text || '').trim();
-  if (state.busy || (!text && !state.attachments.length)) return;
+  if (state.shared || state.busy || (!text && !state.attachments.length)) return;
   const files = state.attachments.slice();
   const full = files.length
     ? `${text || 'Посмотри приложенные файлы.'}\n\n${ATTACH_HEAD}\n${files.map(p => `- ${p}`).join('\n')}`
@@ -638,6 +676,8 @@ function handleEvent(ev) {
     return;
   }
   if (type === 'session.created' || type === 'session.renamed' || type === 'session.deleted') refreshSessionsSoon();
+  // Помощник закончил ответ в разговоре, которым делятся, — обновляем копию у получателей
+  if (/^session\.execution\.(succeeded|interrupted|failed)$/.test(type)) refreshShare(d.sessionID);
   if (!state.currentId || d.sessionID !== state.currentId) return;
 
   switch (type) {
@@ -747,16 +787,21 @@ const encPath = (p) => p.split('/').filter(Boolean).map(encodeURIComponent).join
 const imageCache = new Map(); // путь → адрес картинки | 'loading' | 'failed'
 const IMAGE_TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
 function showImages() {
+  // В чужом разговоре картинки лежат в его копии на сервере, в своём — в своих файлах
+  const shared = state.shared?.id;
   for (const img of $('feed-inner').querySelectorAll('img.md-image[data-file]')) {
-    const file = img.dataset.file; const known = imageCache.get(file);
-    if (known === 'failed') { img.replaceWith(el('span', { className: 'md-image-missing', textContent: `Картинка «${base(file)}» — откройте её в «Файлах»` })); continue; }
+    const file = img.dataset.file; const key = shared ? `${shared}\n${file}` : file; const known = imageCache.get(key);
+    if (known === 'failed') {
+      img.replaceWith(el('span', { className: 'md-image-missing', textContent: shared ? `Картинка «${base(file)}» недоступна` : `Картинка «${base(file)}» — откройте её в «Файлах»` }));
+      continue;
+    }
     if (known && known !== 'loading') { if (!img.src) img.src = known; continue; }
     if (known) continue;
-    imageCache.set(file, 'loading');
-    fetch(`/api/oc/fs/read/${encPath(file)}`)
+    imageCache.set(key, 'loading');
+    fetch(shared ? `/api/shares/${shared}/file?path=${encodeURIComponent(file)}` : `/api/oc/fs/read/${encPath(file)}`)
       .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
-      .then(buf => imageCache.set(file, URL.createObjectURL(new Blob([buf], { type: IMAGE_TYPES[file.split('.').pop().toLowerCase()] || 'image/jpeg' }))))
-      .catch(() => imageCache.set(file, 'failed'))
+      .then(buf => imageCache.set(key, URL.createObjectURL(new Blob([buf], { type: IMAGE_TYPES[file.split('.').pop().toLowerCase()] || 'image/jpeg' }))))
+      .catch(() => imageCache.set(key, 'failed'))
       .then(showImages);
   }
 }
@@ -844,23 +889,175 @@ function renderAttachments() {
 }
 
 async function attach(fileList) {
+  if (state.shared) return; // чужой разговор только читают
   const paths = await uploadFiles(fileList, UPLOAD_DIR);
   state.attachments.push(...paths.filter(p => !state.attachments.includes(p)));
   renderAttachments();
   $('input').focus();
 }
 
-// ─── Сервисы ────────────────────────────────────────────────────────────────
-async function svc(path, { method = 'GET', body } = {}, retried = false) {
-  const r = await fetch(`/api/services${path}`, {
-    method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined
-  });
-  if (r.status === 401) { toLogin(); throw new Error('Нужно войти'); }
-  if (r.status === 409 && !retried) { await onAsleep(); return svc(path, { method, body }, true); }
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || 'Не получилось. Попробуйте ещё раз.');
-  return data;
+// ─── Поделиться разговором ──────────────────────────────────────────────────
+// Свой разговор можно показать другим людям портала: они видят его у себя в «Поделились со мной» и только читают.
+// Читают они копию на сервере (рабочее место владельца для этого не нужно); копия обновляется после каждого ответа.
+const shareOf = (sessionId) => state.shares.mine.find(s => s.sessionId === sessionId);
+const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || '';
+const namesOf = (ids) => ids.map(id => firstName(state.people.find(p => p.id === id)?.name)).filter(Boolean).join(', ');
+const when = (ts) => new Date(ts).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+async function loadShares() {
+  try { state.shares = await api('/api/shares'); } catch { return; }
+  const open = state.shared && state.shares.inbox.find(s => s.id === state.shared.id);
+  if (state.shared && !open) {
+    toast('Этим разговором с вами больше не делятся.');
+    return newChat();
+  }
+  renderSessions(); renderShareBar();
+  if (open && open.updatedAt > state.shared.updatedAt) openShared(open.id, true); // владелец дописал разговор
 }
+
+async function loadPeople() {
+  try { state.people = (await api('/api/people')).people; renderShareBar(); } catch { /* имена покажем в следующий раз */ }
+}
+
+function refreshShare(sessionId) {
+  if (!shareOf(sessionId)) return;
+  api(`/api/shares/session/${sessionId}/refresh`, { method: 'POST' }).then(({ share }) => {
+    if (share) state.shares.mine = state.shares.mine.map(x => (x.sessionId === sessionId ? share : x));
+  }, () => {});
+}
+
+// Полоска над перепиской: кто видит мой разговор или чей разговор я читаю
+function renderShareBar() {
+  const bar = $('share-bar');
+  const session = !state.shared && state.sessions.find(s => s.id === state.currentId);
+  const share = session && shareOf(session.id);
+  if (state.shared) {
+    bar.replaceChildren(
+      el('span', { html: icon('share', 16) }),
+      el('span', { className: 'share-bar-text' }, 'Автор разговора: ', el('strong', { textContent: state.shared.ownerName || '…' }),
+        state.shared.updatedAt ? ` · обновлён ${when(state.shared.updatedAt)} · только чтение` : ''),
+      smallBtn('Убрать у себя', leaveShared));
+  } else if (share) {
+    bar.replaceChildren(
+      el('span', { html: icon('share', 16) }),
+      el('span', { className: 'share-bar-text' }, 'Этот разговор видят: ', el('strong', { textContent: namesOf(share.recipients) || '…' })),
+      smallBtn('Изменить', () => openShare(session)));
+  }
+  bar.hidden = !state.shared && !share;
+  $('share-btn').hidden = !session;
+  $('share-btn').setAttribute('aria-pressed', String(!!share));
+  $('composer-wrap').hidden = !!state.shared;
+}
+
+// Открыть чужой разговор. quiet — тихо перечитать уже открытый (владелец его дописал)
+async function openShared(id, quiet = false) {
+  const item = state.shares.inbox.find(s => s.id === id);
+  if (!quiet) {
+    if (recognition) stopDictation();
+    state.currentId = null; state.busy = false;
+    resetTurn();
+    state.shared = { id, title: item?.title || '', ownerName: item?.ownerName || '', updatedAt: 0 };
+    renderSessions(); renderShareBar(); closeSidebar();
+    $('feed-inner').replaceChildren(el('div', { className: 'working' }, el('span', { className: 'spinner' }), el('span', { textContent: 'Открываем разговор…' })));
+  }
+  try {
+    const data = await api(`/api/shares/${id}`);
+    if (state.shared?.id !== id) return;
+    state.shared = { id, title: data.title, ownerName: data.ownerName, updatedAt: data.updatedAt };
+    state.messages = data.messages;
+    if (item) item.unread = false;
+    renderSessions();
+    render(!quiet);
+  } catch (e) {
+    if (state.shared?.id !== id || quiet) return;
+    toast(e.message);
+    newChat();
+    loadShares();
+  }
+}
+
+async function leaveShared() {
+  const cur = state.shared;
+  if (!cur) return;
+  if (!confirm(`Убрать разговор «${cur.title}» из вашего списка? Вернуть его можно, только если ${cur.ownerName} поделится снова.`)) return;
+  try {
+    await api(`/api/shares/${cur.id}/recipient`, { method: 'DELETE' });
+    state.shares.inbox = state.shares.inbox.filter(s => s.id !== cur.id);
+    newChat();
+  } catch (e) { toast(e.message); }
+}
+
+// Окно выбора, кому показать разговор
+const sh = { session: null, picked: new Set(), busy: false, error: '', loaded: false };
+
+async function openShare(session) {
+  if (!session) return;
+  sh.session = session; sh.busy = false; sh.error = ''; sh.loaded = state.people.length > 0;
+  sh.picked = new Set(shareOf(session.id)?.recipients || []);
+  $('share-modal').hidden = false;
+  closeSidebar();
+  renderShare();
+  await loadPeople();
+  sh.loaded = true;
+  if (sh.session === session) renderShare();
+}
+const closeShare = () => { $('share-modal').hidden = true; sh.session = null; };
+
+async function saveShare(recipients) {
+  const session = sh.session;
+  sh.busy = true; sh.error = '';
+  renderShare();
+  try {
+    const { share } = await api(`/api/shares/session/${session.id}`, { method: 'PUT', body: { recipients } });
+    state.shares.mine = state.shares.mine.filter(x => x.sessionId !== session.id).concat(share ? [share] : []);
+    closeShare();
+    renderSessions(); renderShareBar();
+    toast(share ? `Разговор теперь видят: ${namesOf(share.recipients)}` : 'Разговор больше никто не видит');
+  } catch (e) {
+    sh.busy = false; sh.error = e.message;
+    if (sh.session === session) renderShare();
+  }
+}
+
+function renderShare() {
+  const session = sh.session;
+  if (!session) return;
+  const existing = shareOf(session.id);
+  const submit = el('button', {
+    className: 'btn-primary', type: 'button', disabled: sh.busy || (!existing && !sh.picked.size),
+    html: sh.busy ? '<span class="spinner" aria-hidden="true"></span> Сохраняем…' : '',
+    on: { click: () => saveShare([...sh.picked]) }
+  }, sh.busy ? null : (existing ? 'Сохранить' : 'Поделиться'));
+
+  const people = !sh.loaded
+    ? el('div', { className: 'services-loading' }, el('span', { className: 'spinner' }), el('span', { textContent: 'Смотрим, кто есть…' }))
+    : !state.people.length
+      ? el('div', { className: 'people-empty', textContent: 'Пока делиться не с кем: в портале нет других людей.' })
+      : el('div', { className: 'people-list' }, ...state.people.map(p => el('label', { className: 'person' },
+          el('input', { type: 'checkbox', checked: sh.picked.has(p.id), disabled: sh.busy, on: { change: (e) => {
+            if (e.target.checked) sh.picked.add(p.id); else sh.picked.delete(p.id);
+            submit.disabled = sh.busy || (!existing && !sh.picked.size);
+          } } }),
+          el('span', { className: 'avatar', textContent: (p.name.trim()[0] || '?').toUpperCase(), attrs: { 'aria-hidden': 'true' } }),
+          el('span', { className: 'person-info' },
+            el('div', { className: 'person-name', textContent: p.name }),
+            el('div', { className: 'person-email', textContent: p.email })))));
+
+  $('share-body').replaceChildren(...[
+    el('p', { className: 'modal-description', textContent:
+      `Кому показать разговор «${titleOf(session)}»? Эти люди увидят его у себя в разделе «Поделились со мной» и смогут только читать. Всё, что вы напишете в нём дальше, они тоже увидят. Файлы из разговора им не передаются — только переписка и картинки.` }),
+    sh.error ? el('div', { className: 'error', textContent: sh.error, attrs: { role: 'alert' } }) : null,
+    people,
+    el('div', { className: 'share-actions' },
+      existing ? el('button', { className: 'btn-small btn-small-danger share-stop', type: 'button', textContent: 'Перестать делиться', disabled: sh.busy,
+        on: { click: () => saveShare([]) } }) : null,
+      el('button', { className: 'btn-secondary', type: 'button', textContent: 'Отмена', on: { click: closeShare } }),
+      submit)
+  ].filter(Boolean));
+}
+
+// ─── Сервисы ────────────────────────────────────────────────────────────────
+const svc = (path, options) => api(`/api/services${path}`, options);
 
 const sv = { data: null, form: null, error: '', busy: null };
 let signin = null; // идёт вход в сервис на «Экране помощника»
@@ -1088,6 +1285,12 @@ function initStatic() {
   $('services-modal').addEventListener('mousedown', (e) => { if (e.target === e.currentTarget) closeServices(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('services-modal').hidden) closeServices(); });
   $('signin-cancel').addEventListener('click', cancelSignin);
+  $('share-btn').innerHTML = `${icon('share', 16)}<span>Поделиться</span>`;
+  $('share-btn').addEventListener('click', () => openShare(state.sessions.find(s => s.id === state.currentId)));
+  $('share-close').innerHTML = icon('x', 20);
+  $('share-close').addEventListener('click', closeShare);
+  $('share-modal').addEventListener('mousedown', (e) => { if (e.target === e.currentTarget) closeShare(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('share-modal').hidden) closeShare(); });
 
   $('menu-btn').addEventListener('click', toggleSidebar);
   $('backdrop').addEventListener('click', closeSidebar);
@@ -1138,11 +1341,13 @@ function initStatic() {
   document.addEventListener('visibilitychange', () => {
     if (screenWanted()) connectScreen(); else disconnectScreen();
     if (!document.hidden && state.currentId) scheduleRefetch(0);
+    if (!document.hidden) loadShares();
   });
   for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, onAction, { capture: true, passive: true });
   for (const type of ['pointermove', 'wheel', 'touchmove']) document.addEventListener(type, () => { lastSeen = Date.now(); }, { capture: true, passive: true });
   // Пока человек что-то делает на странице, рабочее место не засыпает. Ушёл — перестаём его держать и отключаем экран помощника.
   setInterval(() => {
+    if (!document.hidden) loadShares(); // не поделились ли со мной чем-то новым (рабочее место это не будит)
     if (state.asleep) return;
     if (isPresent()) fetch('/api/ping', { method: 'POST', headers: { 'X-Portal-Wake': 'user' } }).catch(() => {});
     else if (rfb && !document.hidden) { screenPaused = true; disconnectScreen(); }
@@ -1179,7 +1384,8 @@ async function boot() {
   }
   cover.hidden = true;
   connectEvents();
-  await loadSessions();
+  loadPeople();
+  await Promise.all([loadSessions(), loadShares()]);
   render();
   $('input').focus();
 }

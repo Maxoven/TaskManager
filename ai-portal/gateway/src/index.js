@@ -1,6 +1,7 @@
 // Шлюз ai.ecoestate.tv — простой чат с помощником для людей без технической подготовки.
 //   /, /login, /static/*   — страницы портала
 //   /api/login|logout|me|start|ping, /api/files/upload — своё API
+//   /api/people, /api/shares/* — поделиться разговором с другими людьми портала
 //   /api/oc/*              — узкий список запросов к OpenCode в среде человека (разговоры, сообщения, события, файлы)
 //   /screen/*              — экран облачного браузера из среды (noVNC)
 // Интерфейс самого OpenCode наружу не отдаётся: он на английском и рассчитан на программистов.
@@ -15,6 +16,7 @@ const config = require('./config');
 const containers = require('./containers');
 const { startLlmProxy } = require('./llm');
 const services = require('./services');
+const people = require('./people');
 
 const COOKIE = 'aip_session';
 const SESSION_DAYS = 30;
@@ -330,6 +332,9 @@ app.delete('/api/services/attempt/:integrationID/:attemptID', requireSession, (r
   await services.cancelAttempt(ep, req.params.integrationID, req.params.attemptID);
   return { ok: true };
 }));
+
+// ─── Поделиться разговором ──────────────────────────────────────────────────
+require('./shareRoutes')(app, { requireSession, json, containers, people });
 
 app.use('/api/oc', requireSession, async (req, res) => {
   if (!OC_ALLOWED.some(([method, re]) => method === req.method && re.test(req.path))) {
