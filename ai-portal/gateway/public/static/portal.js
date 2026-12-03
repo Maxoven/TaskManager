@@ -901,7 +901,9 @@ async function attach(fileList) {
 // Читают они копию на сервере (рабочее место владельца для этого не нужно); копия обновляется после каждого ответа.
 const shareOf = (sessionId) => state.shares.mine.find(s => s.sessionId === sessionId);
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || '';
-const namesOf = (ids) => ids.map(id => firstName(state.people.find(p => p.id === id)?.name)).filter(Boolean).join(', ');
+const peopleSeen = new Map(); // все, кого страница уже видела: коллеги и найденные поиском
+const remember = (list) => { for (const p of list) peopleSeen.set(p.id, p); return list; };
+const namesOf = (ids) => ids.map(id => firstName(peopleSeen.get(id)?.name)).filter(Boolean).join(', ');
 const when = (ts) => new Date(ts).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 async function loadShares() {
@@ -916,7 +918,7 @@ async function loadShares() {
 }
 
 async function loadPeople() {
-  try { state.people = (await api('/api/people')).people; renderShareBar(); } catch { /* имена покажем в следующий раз */ }
+  try { state.people = remember((await api('/api/people')).people); renderShareBar(); } catch { /* имена покажем в следующий раз */ }
 }
 
 function refreshShare(sessionId) {
@@ -987,21 +989,22 @@ async function leaveShared() {
   } catch (e) { toast(e.message); }
 }
 
-// Окно выбора, кому показать разговор
-const sh = { session: null, picked: new Set(), busy: false, error: '', loaded: false };
+// Окно выбора, кому показать разговор. Сразу видны коллеги с рабочей почтой; остальных находят поиском по имени или адресу.
+const sh = { session: null, picked: new Set(), busy: false, error: '', loaded: false, query: '', found: [], searching: false };
+let searchTimer, searchSeq = 0;
 
 async function openShare(session) {
   if (!session) return;
-  sh.session = session; sh.busy = false; sh.error = ''; sh.loaded = state.people.length > 0;
+  Object.assign(sh, { session, busy: false, error: '', loaded: state.people.length > 0, query: '', found: [], searching: false });
   sh.picked = new Set(shareOf(session.id)?.recipients || []);
   $('share-modal').hidden = false;
   closeSidebar();
   renderShare();
   await loadPeople();
   sh.loaded = true;
-  if (sh.session === session) renderShare();
+  if (sh.session === session) renderPeople();
 }
-const closeShare = () => { $('share-modal').hidden = true; sh.session = null; };
+const closeShare = () => { $('share-modal').hidden = true; sh.session = null; clearTimeout(searchTimer); };
 
 async function saveShare(recipients) {
   const session = sh.session;
@@ -1013,47 +1016,88 @@ async function saveShare(recipients) {
     closeShare();
     renderSessions(); renderShareBar();
     toast(share ? `Разговор теперь видят: ${namesOf(share.recipients)}` : 'Разговор больше никто не видит');
+    loadPeople();
   } catch (e) {
     sh.busy = false; sh.error = e.message;
     if (sh.session === session) renderShare();
   }
 }
 
+// Поиск людей не из списка: ждём паузу в наборе и спрашиваем сервер
+function searchPeople(value) {
+  sh.query = value;
+  clearTimeout(searchTimer);
+  const q = value.trim();
+  const seq = ++searchSeq;
+  if (q.length < 2) { sh.found = []; sh.searching = false; return renderPeople(); }
+  sh.searching = true;
+  renderPeople();
+  searchTimer = setTimeout(async () => {
+    let found = [];
+    try { found = remember((await api(`/api/people?q=${encodeURIComponent(q)}`)).people); } catch { /* покажем только коллег */ }
+    if (seq !== searchSeq) return;
+    sh.found = found; sh.searching = false;
+    renderPeople();
+  }, 250);
+}
+
+const canSubmit = () => !sh.busy && (!!shareOf(sh.session.id) || sh.picked.size > 0);
+
+// Список людей в окне: коллеги и уже выбранные, а при поиске — ещё и найденные
+function renderPeople() {
+  const box = $('share-people');
+  if (!box || !sh.session) return;
+  if (!sh.loaded) {
+    return box.replaceChildren(el('div', { className: 'services-loading' }, el('span', { className: 'spinner' }), el('span', { textContent: 'Смотрим, кто есть…' })));
+  }
+  const q = sh.query.trim().toLowerCase();
+  const byId = new Map();
+  for (const p of state.people) byId.set(p.id, p);
+  for (const id of sh.picked) if (peopleSeen.has(id)) byId.set(id, peopleSeen.get(id)); // выбранных поиском не теряем
+  let people = [...byId.values()];
+  if (q) people = people.filter(p => p.name.toLowerCase().includes(q) || p.email.toLowerCase().includes(q));
+  for (const p of sh.found) if (!byId.has(p.id)) people.push(p);
+
+  if (!people.length) {
+    return box.replaceChildren(el('div', { className: 'people-empty', textContent: sh.searching ? 'Ищем…'
+      : q ? 'Никого не нашли. Проверьте имя или адрес почты.'
+      : 'Коллег в списке пока нет. Найдите человека по имени или адресу почты.' }));
+  }
+  box.replaceChildren(el('div', { className: 'people-list' }, ...people.map(p => el('label', { className: 'person' },
+    el('input', { type: 'checkbox', checked: sh.picked.has(p.id), disabled: sh.busy, on: { change: (e) => {
+      if (e.target.checked) sh.picked.add(p.id); else sh.picked.delete(p.id);
+      $('share-submit').disabled = !canSubmit();
+    } } }),
+    el('span', { className: 'avatar', textContent: (p.name.trim()[0] || '?').toUpperCase(), attrs: { 'aria-hidden': 'true' } }),
+    el('span', { className: 'person-info' },
+      el('div', { className: 'person-name', textContent: p.name }),
+      el('div', { className: 'person-email', textContent: p.email }))))));
+}
+
 function renderShare() {
   const session = sh.session;
   if (!session) return;
   const existing = shareOf(session.id);
-  const submit = el('button', {
-    className: 'btn-primary', type: 'button', disabled: sh.busy || (!existing && !sh.picked.size),
-    html: sh.busy ? '<span class="spinner" aria-hidden="true"></span> Сохраняем…' : '',
-    on: { click: () => saveShare([...sh.picked]) }
-  }, sh.busy ? null : (existing ? 'Сохранить' : 'Поделиться'));
-
-  const people = !sh.loaded
-    ? el('div', { className: 'services-loading' }, el('span', { className: 'spinner' }), el('span', { textContent: 'Смотрим, кто есть…' }))
-    : !state.people.length
-      ? el('div', { className: 'people-empty', textContent: 'Пока делиться не с кем: в портале нет других людей.' })
-      : el('div', { className: 'people-list' }, ...state.people.map(p => el('label', { className: 'person' },
-          el('input', { type: 'checkbox', checked: sh.picked.has(p.id), disabled: sh.busy, on: { change: (e) => {
-            if (e.target.checked) sh.picked.add(p.id); else sh.picked.delete(p.id);
-            submit.disabled = sh.busy || (!existing && !sh.picked.size);
-          } } }),
-          el('span', { className: 'avatar', textContent: (p.name.trim()[0] || '?').toUpperCase(), attrs: { 'aria-hidden': 'true' } }),
-          el('span', { className: 'person-info' },
-            el('div', { className: 'person-name', textContent: p.name }),
-            el('div', { className: 'person-email', textContent: p.email })))));
-
   $('share-body').replaceChildren(...[
     el('p', { className: 'modal-description', textContent:
       `Кому показать разговор «${titleOf(session)}»? Эти люди увидят его у себя в разделе «Поделились со мной» и смогут только читать. Всё, что вы напишете в нём дальше, они тоже увидят. Файлы из разговора им не передаются — только переписка и картинки.` }),
     sh.error ? el('div', { className: 'error', textContent: sh.error, attrs: { role: 'alert' } }) : null,
-    people,
+    el('input', { id: 'share-search', className: 'people-search', type: 'search', value: sh.query, disabled: sh.busy, autocomplete: 'off',
+      placeholder: 'Найти по имени или почте', attrs: { 'aria-label': 'Найти человека по имени или почте' },
+      on: { input: (e) => searchPeople(e.target.value) } }),
+    el('p', { className: 'field-hint people-hint', textContent: 'В списке — коллеги с рабочей почтой. Остальных можно найти по имени или адресу.' }),
+    el('div', { id: 'share-people' }),
     el('div', { className: 'share-actions' },
       existing ? el('button', { className: 'btn-small btn-small-danger share-stop', type: 'button', textContent: 'Перестать делиться', disabled: sh.busy,
         on: { click: () => saveShare([]) } }) : null,
       el('button', { className: 'btn-secondary', type: 'button', textContent: 'Отмена', on: { click: closeShare } }),
-      submit)
+      el('button', {
+        id: 'share-submit', className: 'btn-primary', type: 'button', disabled: !canSubmit(),
+        html: sh.busy ? '<span class="spinner" aria-hidden="true"></span> Сохраняем…' : '',
+        on: { click: () => saveShare([...sh.picked]) }
+      }, sh.busy ? null : (existing ? 'Сохранить' : 'Поделиться')))
   ].filter(Boolean));
+  renderPeople();
 }
 
 // ─── Сервисы ────────────────────────────────────────────────────────────────

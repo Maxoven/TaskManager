@@ -10,10 +10,16 @@ module.exports = function shareRoutes(app, { requireSession, json, containers, p
   };
   const me = (req) => ({ id: Number(req.session.uid), name: req.session.name || req.session.email });
 
-  // С кем можно поделиться: все люди портала, кроме себя
+  // С кем можно поделиться. Без запроса — коллеги с рабочей почтой и те, с кем я уже делюсь (чтобы показать их имена).
+  // С запросом ?q= — поиск по имени или адресу среди остальных людей портала.
   app.get('/api/people', requireSession, async (req, res) => {
     try {
-      res.json({ people: (await people.list()).filter(p => p.id !== Number(req.session.uid)) });
+      const uid = Number(req.session.uid);
+      if (req.query.q !== undefined) {
+        return res.json({ people: (await people.search(req.query.q)).filter(p => p.id !== uid) });
+      }
+      const mine = new Set(shares.listFor(uid).mine.flatMap(m => m.recipients));
+      res.json({ people: (await people.list()).filter(p => p.id !== uid && (people.isTeam(p) || mine.has(p.id))) });
     } catch {
       res.status(502).json({ error: 'Не получилось получить список людей. Попробуйте ещё раз.' });
     }
