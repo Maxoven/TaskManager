@@ -70,14 +70,9 @@
       "action": "websearch.use",
       "resource": "*",
       "effect": "deny"
-    },
-    {
-      "action": "websearch.use",
-      "resource": "exa",
-      "effect": "allow"
     }
   ],
-  "model": "portal-glm/glm-5.3",
+  "model": "portal-deepseek/deepseek-flash",
   "default_agent": "build",
   "agents": {
     "general": {
@@ -127,6 +122,14 @@
         "headers": {
           "Authorization": "Bearer {env:AIPORTAL_TOKEN}"
         }
+      },
+      "web": {
+        "type": "remote",
+        "url": "http://172.30.0.1:3210/mcp/web",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:AIPORTAL_TOKEN}"
+        }
       }
     }
   },
@@ -141,8 +144,5 @@
       "resource": "*",
       "effect": "deny"
     }
-  ],
-  "websearch": {
-    "provider": "exa"
-  }
+  ]
 }

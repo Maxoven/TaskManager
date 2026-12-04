@@ -76,12 +76,18 @@
       </main>
 
       <aside class="panel" id="panel" hidden aria-label="Экран помощника и файлы">
+        <div class="panel-resizer" id="panel-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="panel"
+          aria-label="Ширина панели" title="Потяните, чтобы изменить ширину. Двойной щелчок — обычная ширина"></div>
         <div class="panel-head">
           <div class="segmented" role="tablist">
             <button class="segmented-btn" role="tab" id="tab-screen" type="button" aria-selected="true">Экран помощника</button>
             <button class="segmented-btn" role="tab" id="tab-files" type="button" aria-selected="false">Файлы</button>
           </div>
-          <button class="btn-icon" id="panel-close" type="button" aria-label="Закрыть панель"></button>
+          <div class="panel-actions">
+            <button class="btn-small panel-back" id="panel-back" type="button"></button>
+            <button class="btn-icon" id="panel-expand" type="button" aria-label="На всю ширину" aria-pressed="false"></button>
+            <button class="btn-icon" id="panel-close" type="button" aria-label="Закрыть панель" title="Закрыть панель"></button>
+          </div>
         </div>
         <div class="panel-body" id="body-screen">
           <p class="panel-hint" id="screen-hint">Здесь видно, как помощник работает на сайтах. Можно кликать и печатать самому — например, ввести пароль.</p>

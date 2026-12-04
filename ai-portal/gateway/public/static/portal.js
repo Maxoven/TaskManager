@@ -27,7 +27,10 @@ const ICONS = {
   mic: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>',
   chevron: '<path d="M6 9l6 6 6-6"/>',
   share: '<circle cx="6.5" cy="12" r="2.5"/><circle cx="17.5" cy="6" r="2.5"/><circle cx="17.5" cy="18" r="2.5"/><path d="M8.7 10.8l6.6-3.6M8.7 13.2l6.6 3.6"/>',
-  grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>'
+  grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
+  expand: '<path d="M14.5 4.5h5v5M19.5 4.5l-6 6M9.5 19.5h-5v-5M4.5 19.5l6-6"/>',
+  collapse: '<path d="M19 10h-5V5M14 10l5.5-5.5M5 14h5v5M10 14l-5.5 5.5"/>',
+  back: '<path d="M10.5 6l-6 6 6 6M4.5 12h15"/>'
 };
 const icon = (name, size = 16) =>
   `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
@@ -45,10 +48,11 @@ function el(tag, props = {}, ...children) {
 }
 
 // ─── Модели ─────────────────────────────────────────────────────────────────
-// Человек выбирает, кто отвечает ему в разговоре. Подручные помощника всегда работают на DeepSeek.
+// Человек выбирает, кто отвечает ему в разговоре; первая в списке — та, что стоит, пока он не выбрал сам.
+// Подручные помощника всегда работают на DeepSeek.
 const MODELS = [
+  { key: 'deepseek', id: 'deepseek-flash', providerID: 'portal-deepseek', name: 'DeepSeek Flash', short: 'DeepSeek', hint: 'Быстрый. Для повседневных задач' },
   { key: 'glm', id: 'glm-5.3', providerID: 'portal-glm', name: 'GLM-5.3', short: 'GLM', hint: 'Умнее. Для сложных задач и документов' },
-  { key: 'deepseek', id: 'deepseek-flash', providerID: 'portal-deepseek', name: 'DeepSeek Flash', short: 'DeepSeek', hint: 'Быстрее. Для простых вопросов' },
   { key: 'giga', id: 'GigaChat-3-Ultra', providerID: 'portal-giga', name: 'GigaChat 3 Ultra', short: 'GigaChat', hint: 'Хорошо работает с русским языком. Умеет рисовать картинки' }
 ];
 const modelByKey = (key) => MODELS.find(m => m.key === key) || MODELS[0];
@@ -71,7 +75,8 @@ const state = {
   asks: [],
   attachments: [],
   expanded: new Set(),
-  panel: { open: false, tab: 'screen', autoOpened: false },
+  // max — развёрнута на всю ширину; width — ширина, выбранная человеком (0 — обычная); unread — помощник закончил, пока переписку не было видно
+  panel: { open: false, tab: 'screen', autoOpened: false, max: false, width: 0, unread: false },
   filesDir: '',
   shares: { mine: [], inbox: [] }, // чем делюсь я и чем поделились со мной
   people: [],               // люди портала — с кем можно поделиться
@@ -170,6 +175,9 @@ async function api(path, { method = 'GET', body } = {}, retried = false) {
 const host = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const base = (p) => String(p || '').split('/').filter(Boolean).pop() || '';
 
+const searchLabel = (query) => (query ? `Ищу в интернете: «${String(query).slice(0, 80)}»` : 'Ищу в интернете');
+const pageLabel = (url) => (host(url) ? `Читаю страницу ${host(url)}` : 'Читаю страницу в интернете');
+
 function serviceCallLabel(call) {
   const tool = String(call?.tool || '');
   const input = call?.input || {};
@@ -181,6 +189,8 @@ function serviceCallLabel(call) {
     if (/snapshot|screenshot|evaluate|console|network/.test(tool)) return 'Читаю страницу';
     return 'Работаю в браузере';
   }
+  if (tool === 'web.search') return searchLabel(input.query);
+  if (tool === 'web.read') return pageLabel(input.url);
   if (/\.mail_(send|reply|forward)/.test(tool)) return 'Отправляю письмо';
   if (/\.mail_save_draft/.test(tool)) return 'Сохраняю черновик письма';
   if (/\.mail_/.test(tool)) return 'Работаю с почтой';
@@ -196,6 +206,8 @@ function stepLabel(name, input = {}, metadata = {}) {
       const code = String(input.code || '');
       const url = /https?:\/\/[^\s"'`)]+/.exec(code)?.[0];
       if (/browser\./.test(code)) return url && host(url) ? `Открываю сайт ${host(url)}` : 'Работаю в браузере';
+      if (/\bweb\.search\b/.test(code)) return 'Ищу в интернете';
+      if (/\bweb\.read\b/.test(code)) return pageLabel(url);
       if (/mail_/.test(code)) return 'Работаю с почтой';
       if (/taskmanager\./.test(code)) return 'Работаю с Task Manager';
       return 'Пользуюсь подключённым сервисом';
@@ -209,8 +221,8 @@ function stepLabel(name, input = {}, metadata = {}) {
       return internal ? 'Готовлю результат' : `Записываю файл «${name}»`;
     }
     case 'glob': case 'grep': case 'list': return 'Ищу в файлах';
-    case 'webfetch': return host(input.url) ? `Читаю страницу ${host(input.url)}` : 'Читаю страницу в интернете';
-    case 'websearch': return input.query ? `Ищу в интернете: «${String(input.query).slice(0, 80)}»` : 'Ищу в интернете';
+    case 'webfetch': return pageLabel(input.url);
+    case 'websearch': return searchLabel(input.query);
     case 'subagent': return input.description ? `Поручил подручному: ${String(input.description).slice(0, 90)}` : 'Поручил часть работы подручному';
     case 'todowrite': return 'Составляю план';
     case 'skill': return 'Вспоминаю, как это делается';
@@ -500,6 +512,7 @@ function render(forceBottom = false) {
   $('stop-btn').hidden = !state.busy;
   $('send-btn').hidden = state.busy;
   renderShareBar();
+  renderBack();
 }
 
 function setBusy(on, status) {
@@ -715,12 +728,17 @@ function handleEvent(ev) {
       setBusy(false);
       state.live = { msgId: null, texts: new Map() };
       state.asks = [];
+      // Переписка закрыта развёрнутой панелью — говорим, что там появился ответ
+      if (chatHidden()) { state.panel.unread = true; toast('Помощник закончил. Ответ — в переписке.'); }
       loadMessages().then(() => render(), () => render());
       refreshSessionsSoon();
       if (state.panel.open && state.panel.tab === 'files') loadFiles();
       break;
     case 'permission.asked':
-      if (!state.asks.some(a => a.id === d.id)) state.asks.push(d);
+      if (!state.asks.some(a => a.id === d.id)) {
+        state.asks.push(d);
+        if (chatHidden()) toast('Помощник ждёт вашего ответа в переписке.');
+      }
       render(true); break;
     case 'permission.replied':
       state.asks = state.asks.filter(a => a.id !== d.requestID); render(); break;
@@ -1298,14 +1316,178 @@ function syncPanel() {
   $('tab-files').setAttribute('aria-selected', String(tab === 'files'));
   $('body-screen').hidden = tab !== 'screen';
   $('body-files').hidden = tab !== 'files';
+  layoutPanel();
   if (screenWanted()) connectScreen(); else disconnectScreen();
   if (open && tab === 'files') loadFiles();
 }
 // Панель меняет ширину переписки — возвращаем её к последнему сообщению
 const stickBottom = () => requestAnimationFrame(() => { const f = $('feed'); f.scrollTop = f.scrollHeight; });
 function openPanel(tab) { state.panel.open = true; state.panel.tab = tab; syncPanel(); stickBottom(); }
-function closePanel() { state.panel.open = false; syncPanel(); stickBottom(); }
+// Закрытая панель в следующий раз открывается обычной: открывшись сама, развёрнутая закрыла бы переписку
+function closePanel() { Object.assign(state.panel, { open: false, max: false, unread: false }); syncPanel(); stickBottom(); }
 function togglePanel(tab) { if (state.panel.open && state.panel.tab === tab) closePanel(); else openPanel(tab); }
+
+// ─── Ширина панели ──────────────────────────────────────────────────────────
+// Облачному браузеру тесно в половине окна: панель можно растянуть за левый край или развернуть на всю ширину.
+// Выбранную ширину помним в этом браузере; «на всю ширину» не запоминаем.
+// CHAT_MIN: в более узкой переписке поле ввода сжимается так, что текст в нём рвётся посреди слова
+const PANEL_MIN = 360, CHAT_MIN = 420, PANEL_SNAP = 64, PANEL_KEY = 'aip_panel_w';
+const panelOverlay = () => matchMedia('(max-width: 1100px)').matches; // в узком окне панель лежит поверх переписки
+const chatHidden = () => state.panel.open && state.panel.max;
+const feedAtBottom = () => { const f = $('feed'); return f.scrollHeight - f.scrollTop - f.clientHeight < 120; };
+
+function savedPanelWidth() {
+  try { return Math.max(0, parseInt(localStorage.getItem(PANEL_KEY), 10) || 0); } catch { return 0; }
+}
+function savePanelWidth() {
+  try {
+    if (state.panel.width) localStorage.setItem(PANEL_KEY, String(state.panel.width)); else localStorage.removeItem(PANEL_KEY);
+  } catch { /* приватный режим */ }
+}
+
+// Сколько панель может занять: в широком окне переписке остаётся не меньше CHAT_MIN, в узком панель и так лежит поверх неё.
+// Обычная ширина (min(46%, 760px) в portal.css) доступна всегда: иначе в окне 1100–1270 панель сужалась бы рывком, едва тронешь ручку
+function panelRoom() {
+  const total = document.querySelector('.layout').clientWidth;
+  const beside = Math.max(total - $('sidebar').offsetWidth - CHAT_MIN, Math.min(total * 0.46, 760));
+  return { total, most: Math.max(PANEL_MIN, Math.floor(panelOverlay() ? total - 96 : beside)) };
+}
+
+// Старые версии noVNC следят только за размером окна, а не панели — просим подогнать картинку под новую ширину
+let refitFrame = 0;
+function refitScreen() {
+  cancelAnimationFrame(refitFrame);
+  refitFrame = requestAnimationFrame(() => { if (rfb) rfb.scaleViewport = true; });
+}
+
+// Развёрнутая панель закрывает переписку — кнопка возврата говорит, если там ждут ответа или помощник закончил
+function renderBack() {
+  const news = state.asks.length ? 'ask' : state.panel.unread ? 'done' : '';
+  const btn = $('panel-back');
+  if (btn.dataset.news === news) return;
+  btn.dataset.news = news;
+  btn.innerHTML = `${icon('back', 14)}${news === 'ask' ? 'Помощник ждёт ответа' : news === 'done' ? 'Помощник ответил' : 'К переписке'}`;
+}
+
+// Показать панель так, как записано в state.panel. Выбранная ширина не меняется — в тесном окне её только поджимаем
+function layoutPanel() {
+  const panel = $('panel');
+  const { open, max, width } = state.panel;
+  const { total, most } = panelRoom();
+  panel.classList.toggle('max', max);
+  if (width) panel.style.setProperty('--panel-w', `${Math.min(Math.max(width, PANEL_MIN), most)}px`);
+  else panel.style.removeProperty('--panel-w');
+  // Под развёрнутой панелью переписку не видно — с клавиатуры в неё тоже не попадают
+  document.querySelector('.chat').inert = $('sidebar').inert = open && max;
+  const btn = $('panel-expand');
+  const title = max ? 'Вернуть как было' : 'Развернуть на всю ширину';
+  if (btn.title !== title) {
+    btn.title = title;
+    btn.innerHTML = icon(max ? 'collapse' : 'expand', 18);
+    btn.setAttribute('aria-pressed', String(max));
+  }
+  if (open) {
+    const now = Math.round(panel.getBoundingClientRect().width);
+    const bar = $('panel-resizer');
+    bar.setAttribute('aria-valuemin', PANEL_MIN);
+    bar.setAttribute('aria-valuemax', total);
+    bar.setAttribute('aria-valuenow', now);
+    bar.setAttribute('aria-valuetext', max ? 'На всю ширину' : `${Math.round(now / total * 100)}% ширины окна`);
+  }
+  renderBack();
+  refitScreen();
+}
+
+// Сменить ширину или развернуть. Переписка, прижатая к низу, остаётся у последнего сообщения
+function sizePanel({ width = state.panel.width, max = state.panel.max } = {}) {
+  const stick = feedAtBottom();
+  Object.assign(state.panel, { width, max });
+  if (!max) state.panel.unread = false;
+  layoutPanel();
+  if (stick) $('feed').scrollTop = $('feed').scrollHeight;
+}
+
+// «К переписке»: в широком окне сворачиваем панель до прежней ширины, в узком она и свёрнутая лежит поверх переписки — закрываем
+function backToChat() {
+  if (panelOverlay()) closePanel(); else sizePanel({ max: false });
+  document.querySelector('.toast')?.remove(); // «ответ в переписке» — человек уже в ней
+  $('input').focus();
+}
+
+function initPanelSize() {
+  const bar = $('panel-resizer');
+  const reset = () => { sizePanel({ width: 0, max: false }); savePanelWidth(); };
+  let drag = null;
+
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || drag) return;
+    const box = $('panel').getBoundingClientRect();
+    drag = { id: e.pointerId, x: e.clientX, grip: e.clientX - box.left, right: box.right, pin: box.left, before: state.panel.width, moved: false };
+    bar.setPointerCapture(e.pointerId);
+    document.body.classList.add('panel-resizing');
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.moved && Math.abs(e.clientX - drag.x) < 4) return; // щелчок и двойной щелчок ширину не сдвигают
+    drag.moved = true;
+    const { most } = panelRoom();
+    const edge = e.clientX - drag.grip;
+    const want = drag.right - edge;
+    // Дальше упора край за рукой не идёт, и вид меняет само движение: PANEL_SNAP влево — на всю ширину, столько же обратно — снова рядом с перепиской.
+    // pin — откуда считаем: упор либо самая дальняя точка, куда рука дошла в нынешнем виде. Так обратный ход короткий, где бы панель ни «прилипла»
+    let max = false;
+    if (want > most) {
+      max = state.panel.max;
+      drag.pin = max ? Math.min(drag.pin, edge) : Math.max(drag.pin, edge);
+      if (Math.abs(edge - drag.pin) > PANEL_SNAP) { max = !max; drag.pin = edge; }
+    } else drag.pin = drag.right - most;
+    sizePanel({ width: Math.round(Math.min(Math.max(want, PANEL_MIN), most)), max });
+    // У развёрнутой панели линия идёт за указателем — видно, что ручку держат
+    bar.style.transform = max ? `translateX(${Math.max(0, edge)}px)` : '';
+  });
+  const end = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const { moved, before } = drag;
+    drag = null;
+    document.body.classList.remove('panel-resizing');
+    bar.style.transform = '';
+    if (!moved) return;
+    if (state.panel.max) sizePanel({ width: before }); // «вернуть как было» — к ширине до перетаскивания
+    savePanelWidth();
+  };
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) bar.addEventListener(type, end);
+  bar.addEventListener('dblclick', reset);
+
+  // С клавиатуры: стрелки двигают край (с Shift — крупнее), Home и End — самая узкая и на всю ширину, Enter — обычная
+  bar.addEventListener('keydown', (e) => {
+    const { most } = panelRoom();
+    const now = $('panel').getBoundingClientRect().width;
+    const step = e.shiftKey ? 96 : 24;
+    if (e.key === 'ArrowLeft') sizePanel(state.panel.max || now > most - 1 ? { max: true } : { width: Math.round(Math.min(now + step, most)) });
+    else if (e.key === 'ArrowRight') sizePanel(state.panel.max ? { width: most, max: false } : { width: Math.round(Math.max(now - step, PANEL_MIN)) });
+    else if (e.key === 'Home') sizePanel({ width: PANEL_MIN, max: false });
+    else if (e.key === 'End') sizePanel({ max: true });
+    else if (e.key === 'Enter') return reset();
+    else return;
+    e.preventDefault();
+    savePanelWidth();
+  });
+
+  $('panel-expand').addEventListener('click', () => sizePanel({ max: !state.panel.max }));
+  $('panel-back').addEventListener('click', backToChat);
+  // Esc сворачивает развёрнутую панель. У окон и меню свой Esc, а из облачного браузера клавиша должна уйти на сайт.
+  // Слушаем на погружении: к этому моменту окно или меню ещё не успели закрыться своим обработчиком
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !chatHidden()) return;
+    if (!$('services-modal').hidden || !$('share-modal').hidden || !$('model-menu').hidden) return;
+    if ($('screen-view').contains(document.activeElement)) return;
+    sizePanel({ max: false });
+  }, true);
+  window.addEventListener('resize', layoutPanel);
+
+  state.panel.width = savedPanelWidth();
+  layoutPanel();
+}
 
 function closeSidebar() { $('sidebar').classList.remove('open'); $('backdrop').classList.remove('open'); }
 function toggleSidebar() { const open = $('sidebar').classList.toggle('open'); $('backdrop').classList.toggle('open', open); }
@@ -1344,6 +1526,7 @@ function initStatic() {
   $('tab-screen').addEventListener('click', () => openPanel('screen'));
   $('tab-files').addEventListener('click', () => openPanel('files'));
   $('panel-close').addEventListener('click', closePanel);
+  initPanelSize();
   $('logout-btn').addEventListener('click', async () => { await fetch('/api/logout', { method: 'POST' }); toLogin(); });
   $('stop-btn').addEventListener('click', stop);
 
