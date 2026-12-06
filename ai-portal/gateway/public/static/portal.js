@@ -73,6 +73,7 @@ const state = {
   live: { msgId: null, texts: new Map() },
   toolNames: new Map(),     // id вызова → имя инструмента (для подписи шага до завершения)
   asks: [],
+  emptyModels: new Set(),   // ключи моделей, у которых закончился оплаченный запас
   attachments: [],
   expanded: new Set(),
   // max — развёрнута на всю ширину; width — ширина, выбранная человеком (0 — обычная); unread — помощник закончил, пока переписку не было видно
@@ -459,9 +460,11 @@ function buildFeed() {
   let steps = null;
   const flush = () => { if (steps) { nodes.push(stepsBlock(steps)); steps = null; } };
 
+  let failures = []; // сообщения о неудаче после последнего вопроса человека
   for (const m of state.messages) {
     if (m.type === 'user') {
       flush();
+      failures = [];
       nodes.push(...userNodes(m.text));
     } else if (m.type === 'assistant') {
       for (const part of m.content || []) {
@@ -478,15 +481,24 @@ function buildFeed() {
       }
       if (m.finish === 'error' && m.error && m.error.type !== 'aborted') {
         flush();
-        nodes.push(el('div', { className: 'message-error', textContent: 'Не получилось. Попробуйте ещё раз.' }));
+        nodes.push(failures[failures.push(el('div', { className: 'message-error', textContent: 'Не получилось. Попробуйте ещё раз.' })) - 1]);
       }
     } else if (m.type === 'idle') {
       flush();
       if (m.outcome === 'interrupted') nodes.push(el('div', { className: 'message-note', textContent: 'Остановлено' }));
-      else if (m.outcome === 'failed') nodes.push(el('div', { className: 'message-error', textContent: 'Не получилось довести до конца. Напишите «продолжай» или попробуйте ещё раз.' }));
+      else if (m.outcome === 'failed') nodes.push(failures[failures.push(el('div', { className: 'message-error', textContent: 'Не получилось довести до конца. Напишите «продолжай» или попробуйте ещё раз.' })) - 1]);
     }
   }
   flush();
+  // Последняя неудача случилась на модели, у которой кончился оплаченный запас, — говорим это прямо и советуем другую модель
+  const spent = failures.length && !state.shared && spentModel();
+  if (spent) {
+    const chosen = modelByKey(state.model);
+    failures.at(-1).textContent = `У модели ${spent.name} закончился оплаченный запас. `
+      + (chosen.key === spent.key ? `Выберите другую модель — кнопка «${chosen.short}» рядом с полем ввода — и повторите вопрос.` : `Теперь выбрана ${chosen.name} — повторите вопрос.`)
+      + ' Администратор уже занимается пополнением.';
+    for (const extra of failures.slice(0, -1)) nodes.splice(nodes.indexOf(extra), 1);
+  }
 
   if (state.pendingUser) nodes.push(...userNodes(state.pendingUser.text, true));
   for (const [, v] of [...state.live.texts].sort((a, b) => a[0] - b[0])) {
@@ -573,12 +585,30 @@ function renderModel() {
       on: { click: () => chooseModel(m.key) }
     }, el('span', { className: 'model-option-text' },
       el('span', { className: 'model-option-name', textContent: m.name }),
-      el('span', { className: 'model-option-hint', textContent: m.hint })))));
+      el('span', { className: `model-option-hint${state.emptyModels.has(m.key) ? ' model-option-spent' : ''}`,
+        textContent: state.emptyModels.has(m.key) ? 'Закончился оплаченный запас — пока не отвечает' : m.hint })))));
+}
+
+// У каких моделей закончился оплаченный запас. Спрашиваем у шлюза, когда ответ не получился и когда человек открывает выбор модели
+async function loadModelState() {
+  try {
+    const { empty } = await api('/api/models');
+    const next = new Set(Array.isArray(empty) ? empty : []);
+    if (next.size === state.emptyModels.size && [...next].every(k => state.emptyModels.has(k))) return;
+    state.emptyModels = next;
+    renderModel(); render();
+  } catch { /* не узнали — покажем обычное сообщение */ }
+}
+// Модель, на которой шёл открытый разговор, если у неё сейчас нет запаса
+function spentModel() {
+  const model = modelOfSession(state.sessions.find(s => s.id === state.currentId)) || modelByKey(state.model);
+  return state.emptyModels.has(model.key) ? model : null;
 }
 
 function toggleModelMenu(open) {
   const menu = $('model-menu');
   const show = open ?? menu.hidden;
+  if (show) loadModelState();
   menu.hidden = !show;
   $('model-btn').setAttribute('aria-expanded', String(show));
 }
@@ -587,6 +617,7 @@ function chooseModel(key) {
   state.model = key;
   try { localStorage.setItem('aip_model', key); } catch { /* приватный режим */ }
   renderModel();
+  render(); // подсказка про закончившийся запас зависит от выбранной модели
   toggleModelMenu(false);
   $('input').focus();
 }
@@ -771,6 +802,7 @@ function handleEvent(ev) {
     case 'session.step.ended': case 'session.step.failed': case 'session.synthetic':
       scheduleRefetch(); break;
     case 'session.execution.succeeded': case 'session.execution.interrupted': case 'session.execution.failed':
+      loadModelState(); // не получилось — возможно, у модели кончился запас; получилось — значит, запас снова есть
       setBusy(false);
       state.live = { msgId: null, texts: new Map() };
       state.asks = [];
@@ -1759,6 +1791,7 @@ async function boot() {
   connectEvents();
   loadPeople();
   await Promise.all([loadSessions(), loadShares()]);
+  loadModelState();
   render();
   $('input').focus();
 }

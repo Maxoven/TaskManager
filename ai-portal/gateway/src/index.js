@@ -15,7 +15,7 @@ const jwt = require('jsonwebtoken');
 const httpProxy = require('http-proxy');
 const config = require('./config');
 const containers = require('./containers');
-const { startLlmProxy } = require('./llm');
+const { startLlmProxy, emptyProviders } = require('./llm');
 const services = require('./services');
 const people = require('./people');
 
@@ -186,6 +186,12 @@ app.post('/api/logout', (req, res) => {
 
 app.get('/api/me', requireSession, (req, res) => {
   res.json({ user: { name: req.session.name, email: req.session.email }, taskmanagerUrl: config.taskmanagerUrl });
+});
+
+// У каких моделей сейчас закончился оплаченный запас (ключи моделей — как в списке на странице)
+const MODEL_OF_PROVIDER = { deepseek: 'deepseek', zai: 'glm', giga: 'giga' };
+app.get('/api/models', requireSession, (req, res) => {
+  res.json({ empty: emptyProviders().map(id => MODEL_OF_PROVIDER[id]).filter(Boolean) });
 });
 
 // Подготовить рабочее место (при входе и после сна). Заодно проверяем, что аккаунт ещё действует.

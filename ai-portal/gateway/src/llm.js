@@ -67,6 +67,26 @@ async function saveImage(userId, buffer) {
   return where;
 }
 
+// ─── Закончился оплаченный запас у поставщика модели ────────────────────────
+// Поставщик отвечает на это по-разному (Z.ai — 429 «Insufficient balance or no resource package», DeepSeek и GigaChat — 402).
+// Запоминаем, у кого запас кончился: страница по этому объясняет человеку, почему помощник не ответил, и предлагает другую модель.
+// Первый удачный ответ запись снимает; если модель никто не пробует, запись гаснет сама — вдруг запас уже пополнили.
+const NO_BALANCE_TTL = 30 * 60 * 1000;
+const NO_BALANCE_RE = /insufficient balance|no resource package|余额不足|payment required|arrearage|billing/i;
+const NO_BALANCE_TEXT = 'У этой модели закончился оплаченный запас. Попросите человека выбрать другую модель рядом с полем ввода.';
+const emptySince = new Map(); // поставщик → когда он ответил, что запас кончился
+const isNoBalance = (status, text) => status === 402 || (status === 429 && NO_BALANCE_RE.test(text || ''));
+function noteBalance(providerId, empty) {
+  if (!empty) return void emptySince.delete(providerId);
+  if (!emptySince.has(providerId)) console.error(`[llm] у «${providerId}» закончился оплаченный запас — нужно пополнить баланс`);
+  emptySince.set(providerId, Date.now());
+}
+function emptyProviders() {
+  const now = Date.now();
+  for (const [id, at] of emptySince) if (now - at > NO_BALANCE_TTL) emptySince.delete(id);
+  return [...emptySince.keys()];
+}
+
 const bearer = (req) => verifyToken((req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
 
 async function handle(req, res) {
@@ -113,10 +133,13 @@ async function handle(req, res) {
         provider, body, res, signal: ac.signal,
         onChunk: () => containers.touch(userId),
         saveImage: (buffer) => saveImage(userId, buffer),
-        onDone: ({ status, usage, error }) => logUsage({
-          user: userId, provider: providerId, model: body.model, status, error, ms: Date.now() - started,
-          prompt_tokens: usage?.prompt_tokens, completion_tokens: usage?.completion_tokens, cached_tokens: usage?.precached_prompt_tokens
-        })
+        onDone: ({ status, usage, error }) => {
+          if (status === 200 || status === 402) noteBalance(providerId, status === 402);
+          logUsage({
+            user: userId, provider: providerId, model: body.model, status, error, ms: Date.now() - started,
+            prompt_tokens: usage?.prompt_tokens, completion_tokens: usage?.completion_tokens, cached_tokens: usage?.precached_prompt_tokens
+          });
+        }
       });
     } finally { clearInterval(waiting); }
   }
@@ -133,6 +156,20 @@ async function handle(req, res) {
     logUsage({ user: userId, provider: providerId, model: body.model, error: e.message });
     return send(res, 502, `Модель недоступна: ${e.message}`);
   }
+
+  // Отказ поставщика короткий — читаем его целиком, чтобы понять причину
+  if (upstream.status >= 400) {
+    const text = await upstream.text().catch(() => '');
+    const empty = isNoBalance(upstream.status, text);
+    if (empty) noteBalance(providerId, true);
+    logUsage({ user: userId, provider: providerId, model: body.model, status: upstream.status, ms: Date.now() - started,
+      error: empty ? 'нет оплаченного запаса' : text.replace(/\s+/g, ' ').slice(0, 300) });
+    // 402 вместо 429: агент не повторяет такой запрос по нескольку раз, и человек сразу видит причину
+    if (empty) return send(res, 402, NO_BALANCE_TEXT);
+    res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/json' });
+    return res.end(text);
+  }
+  noteBalance(providerId, false);
 
   const headers = { 'Content-Type': upstream.headers.get('content-type') || 'application/json' };
   if (body.stream) Object.assign(headers, { 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
@@ -179,4 +216,4 @@ function startLlmProxy() {
   });
 }
 
-module.exports = { startLlmProxy };
+module.exports = { startLlmProxy, emptyProviders };
