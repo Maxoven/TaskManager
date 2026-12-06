@@ -2,6 +2,7 @@
 //   /, /login, /static/*   — страницы портала
 //   /api/login|logout|me|start|ping, /api/files/upload — своё API
 //   /api/people, /api/shares/* — поделиться разговором с другими людьми портала
+//   /api/shared/<id>/*, /shared-screen/<id>/* — гость пишет в чужом разговоре: запросы идут в рабочее место владельца
 //   /api/oc/*              — узкий список запросов к OpenCode в среде человека (разговоры, сообщения, события, файлы)
 //   /screen/*              — экран облачного браузера из среды (noVNC)
 // Интерфейс самого OpenCode наружу не отдаётся: он на английском и рассчитан на программистов.
@@ -226,16 +227,14 @@ function workspacePath(dir, name) {
   return `${WORKSPACE}/${segments.join('/')}`;
 }
 
-app.post('/api/files/upload', requireSession, async (req, res) => {
+// Записать файл из тела запроса в рабочую папку среды ep (своей или той, куда человека пустили писать)
+async function upload(ep, req, res) {
   const target = workspacePath(req.query.dir, req.query.name);
   if (!target) return res.status(400).json({ error: 'Недопустимое имя файла' });
   if (Number(req.headers['content-length'] || 0) > config.maxUploadMb * 1024 * 1024) {
     return res.status(413).json({ error: `Файл больше ${config.maxUploadMb} МБ` });
   }
   try {
-    const ep = await containers.endpoint(req.session.uid);
-    if (!ep) return res.status(409).json({ state: 'asleep', error: 'Помощник спит' });
-    containers.touch(req.session.uid);
     const r = await fetch(`http://${ep.ip}:4096/api/experimental/fs/write?path=${encodeURIComponent(target)}`, {
       method: 'POST',
       headers: { Authorization: basic(ep), 'Content-Type': 'application/octet-stream' },
@@ -247,6 +246,18 @@ app.post('/api/files/upload', requireSession, async (req, res) => {
       return res.status(500).json({ error: 'Не получилось сохранить файл' });
     }
     res.json({ path: target.slice(WORKSPACE.length + 1) });
+  } catch (e) {
+    console.error('[upload]', e.message);
+    res.status(500).json({ error: 'Не получилось сохранить файл' });
+  }
+}
+
+app.post('/api/files/upload', requireSession, async (req, res) => {
+  try {
+    const ep = await containers.endpoint(req.session.uid);
+    if (!ep) return res.status(409).json({ state: 'asleep', error: 'Помощник спит' });
+    containers.touch(req.session.uid);
+    await upload(ep, req, res);
   } catch (e) {
     console.error('[upload]', e.message);
     res.status(500).json({ error: 'Не получилось сохранить файл' });
@@ -335,6 +346,7 @@ app.delete('/api/services/attempt/:integrationID/:attemptID', requireSession, (r
 
 // ─── Поделиться разговором ──────────────────────────────────────────────────
 require('./shareRoutes')(app, { requireSession, json, containers, people });
+const guest = require('./guestRoutes')(app, { requireSession, readSession, containers, people, proxy, basic, upload, publicUrl: config.publicUrl });
 
 app.use('/api/oc', requireSession, async (req, res) => {
   if (!OC_ALLOWED.some(([method, re]) => method === req.method && re.test(req.path))) {
@@ -376,6 +388,7 @@ server.headersTimeout = 60000;
 
 // WebSocket нужен только экрану облачного браузера
 server.on('upgrade', async (req, socket, head) => {
+  if (guest.upgrade(req, socket, head)) return; // экран чужого рабочего места, куда человека пустили писать
   const session = readSession(req.headers.cookie);
   const origin = req.headers.origin;
   if (!session || req.url !== '/screen/websockify' || (origin && origin !== config.publicUrl)) {

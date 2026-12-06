@@ -1,4 +1,5 @@
-// «Поделиться разговором»: человек выбирает, кому из портала показать свой разговор; те видят его у себя только для чтения.
+// «Поделиться разговором»: человек выбирает, кому из портала показать свой разговор; те видят его у себя и читают.
+// Кому владелец разрешил, тот ещё и пишет в нём — уже не в копии, а в рабочем месте владельца (guestRoutes.js).
 // Разговор живёт в среде владельца, а она спит, когда его нет, — поэтому получатели читают копию, которую шлюз хранит у себя
 // (data/shares/<id>/). Копия обновляется сама после каждого ответа помощника, пока владелец продолжает разговор.
 // В копию попадает только то, что видно в переписке: реплики, ответы, подписи шагов и картинки из ответов.
@@ -7,6 +8,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
+const { EventEmitter } = require('events');
 
 const DIR = process.env.SHARES_DIR || path.join(__dirname, '..', 'data', 'shares');
 const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
@@ -22,6 +24,8 @@ class ShareError extends Error {
 
 // ─── Хранилище ──────────────────────────────────────────────────────────────
 const index = new Map(); // id → описание (без сообщений)
+// «Список людей мог измениться»: по этому сигналу закрываются открытые соединения тех, у кого забрали право писать
+const changes = new EventEmitter().setMaxListeners(0);
 fs.mkdirSync(DIR, { recursive: true });
 for (const entry of fs.readdirSync(DIR, { withFileTypes: true })) {
   if (!entry.isDirectory() || !ID_RE.test(entry.name)) continue;
@@ -38,10 +42,12 @@ async function writeJson(file, data) {
 }
 const saveMeta = (meta) => writeJson(path.join(dirOf(meta.id), 'meta.json'), meta);
 // Записать описание и сделать его действующим. Отметки «видел», поставленные, пока снималась копия, сохраняем.
-async function commit(meta) {
+async function commit(meta, seenBy) {
   meta.seen = { ...meta.seen, ...index.get(meta.id)?.seen };
+  if (seenBy) meta.seen[seenBy] = meta.updatedAt; // кто сам вызвал обновление, тот эту копию уже видел
   await saveMeta(meta);
   index.set(meta.id, meta);
+  changes.emit('change', meta.id);
 }
 const findMine = (ownerId, sessionId) => [...index.values()].find(m => m.ownerId === ownerId && m.sessionId === sessionId);
 
@@ -187,10 +193,11 @@ async function snapshot(meta, ep) {
 }
 
 // ─── Действия ───────────────────────────────────────────────────────────────
-const mineView = (m) => ({ id: m.id, sessionId: m.sessionId, title: m.title, recipients: m.recipients, updatedAt: m.updatedAt });
+const writersOf = (m) => (Array.isArray(m.writers) ? m.writers : []); // у старых записей права писать нет ни у кого
+const mineView = (m) => ({ id: m.id, sessionId: m.sessionId, title: m.title, recipients: m.recipients, writers: writersOf(m), updatedAt: m.updatedAt });
 const inboxView = (m, userId) => ({
   id: m.id, title: m.title, ownerId: m.ownerId, ownerName: m.ownerName, updatedAt: m.updatedAt,
-  unread: (m.seen?.[userId] || 0) < m.updatedAt
+  canWrite: writersOf(m).includes(userId), unread: (m.seen?.[userId] || 0) < m.updatedAt
 });
 
 function listFor(userId) {
@@ -211,13 +218,16 @@ function cleanRecipients(owner, recipients, people) {
 
 async function removeShare(meta) {
   index.delete(meta.id);
+  changes.emit('change', meta.id);
   await fsp.rm(dirOf(meta.id), { recursive: true, force: true });
 }
 
 // Поделиться (или изменить список получателей). Пустой список — перестать делиться.
-function share(owner, ep, sessionId, recipients, people) {
+// writers — кому из получателей можно ещё и писать в разговоре; остальные только читают.
+function share(owner, ep, sessionId, recipients, writers, people) {
   if (!ID_RE.test(sessionId)) throw new ShareError('Разговор не найден.', 404);
   const ids = cleanRecipients(owner, recipients, people);
+  const canWrite = new Set((Array.isArray(writers) ? writers : []).map(Number));
   return inQueue(`${owner.id}:${sessionId}`, async () => {
     const existing = findMine(owner.id, sessionId);
     if (!ids.length) {
@@ -229,21 +239,23 @@ function share(owner, ep, sessionId, recipients, people) {
       : { id: crypto.randomBytes(16).toString('base64url'), ownerId: owner.id, sessionId, createdAt: Date.now(), seen: {}, files: [] };
     meta.ownerName = owner.name;
     meta.recipients = ids;
+    meta.writers = ids.filter(id => canWrite.has(id));
     await snapshot(meta, ep);
     await commit(meta);
     return mineView(meta);
   });
 }
 
-// Обновить копию после нового ответа помощника (если разговором делятся)
-function refresh(ownerId, ep, sessionId) {
+// Обновить копию после нового ответа помощника (если разговором делятся).
+// seenBy — кто сам вызвал обновление из чужого разговора: для него свежая копия не «новое».
+function refresh(ownerId, ep, sessionId, seenBy) {
   if (!ID_RE.test(sessionId)) return Promise.resolve(null);
   return inQueue(`${ownerId}:${sessionId}`, async () => {
     const existing = findMine(ownerId, sessionId);
     if (!existing) return null;
     const meta = { ...existing };
     await snapshot(meta, ep);
-    await commit(meta);
+    await commit(meta, seenBy);
     return mineView(meta);
   });
 }
@@ -261,6 +273,25 @@ function allowed(id, userId) {
   return meta;
 }
 
+// Тот, кому владелец разрешил писать в разговоре. Проверяется при каждом обращении гостя к рабочему месту владельца.
+function writable(id, userId) {
+  const meta = allowed(id, userId);
+  if (!writersOf(meta).includes(userId)) throw new ShareError('Автор разговора не разрешил вам писать в нём.', 403);
+  return meta;
+}
+
+// Следить за правом писать, пока открыто долгое соединение гостя (события, экран): забрали право — вызываем close.
+// Возвращает функцию, которой слежку снимают, когда соединение закрылось само.
+function watchWriter(id, userId, close) {
+  const check = (changed) => {
+    if (changed !== id) return;
+    try { writable(id, userId); } catch { stop(); close(); }
+  };
+  const stop = () => changes.off('change', check);
+  changes.on('change', check);
+  return stop;
+}
+
 // Открыть копию: получателю заодно отмечаем, что он её видел
 async function open(id, userId) {
   const meta = allowed(id, userId);
@@ -269,7 +300,11 @@ async function open(id, userId) {
     meta.seen = { ...meta.seen, [userId]: Date.now() };
     saveMeta(meta).catch(() => {});
   }
-  return { id: meta.id, title: meta.title, ownerId: meta.ownerId, ownerName: meta.ownerName, updatedAt: meta.updatedAt, messages };
+  const canWrite = writersOf(meta).includes(userId);
+  return {
+    id: meta.id, title: meta.title, ownerId: meta.ownerId, ownerName: meta.ownerName, updatedAt: meta.updatedAt, messages,
+    canWrite, ...(canWrite ? { sessionId: meta.sessionId } : {})
+  };
 }
 
 function imageOf(id, userId, file) {
@@ -286,11 +321,12 @@ function leave(id, userId) {
   return inQueue(`${meta.ownerId}:${meta.sessionId}`, async () => {
     const current = index.get(id);
     if (!current || current.ownerId === userId) return;
-    const next = { ...current, recipients: current.recipients.filter(r => r !== userId) };
+    const next = { ...current, recipients: current.recipients.filter(r => r !== userId), writers: writersOf(current).filter(r => r !== userId) };
     if (!next.recipients.length) return removeShare(current);
     await saveMeta(next);
     index.set(id, next);
+    changes.emit('change', id);
   });
 }
 
-module.exports = { ShareError, listFor, share, refresh, unshare, open, imageOf, leave };
+module.exports = { ShareError, listFor, share, refresh, unshare, open, writable, watchWriter, imageOf, leave };

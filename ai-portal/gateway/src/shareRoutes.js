@@ -33,7 +33,7 @@ module.exports = function shareRoutes(app, { requireSession, json, containers, p
       const ep = await containers.endpoint(req.session.uid);
       if (!ep) return res.status(409).json({ state: 'asleep', error: 'Помощник спит' });
       containers.touch(req.session.uid);
-      res.json({ share: await shares.share(me(req), ep, req.params.sessionId, req.body?.recipients, await people.list()) });
+      res.json({ share: await shares.share(me(req), ep, req.params.sessionId, req.body?.recipients, req.body?.writers, await people.list()) });
     } catch (e) { shareFail(res, e, 'share'); }
   });
 
@@ -53,8 +53,13 @@ module.exports = function shareRoutes(app, { requireSession, json, containers, p
     } catch (e) { shareFail(res, e, 'unshare'); }
   });
 
+  // Кому разрешено писать, заодно узнаёт, работает ли сейчас рабочее место владельца: тогда разговор можно смотреть вживую
   app.get('/api/shares/:id', requireSession, async (req, res) => {
-    try { res.json(await shares.open(req.params.id, Number(req.session.uid))); } catch (e) { shareFail(res, e, 'open'); }
+    try {
+      const data = await shares.open(req.params.id, Number(req.session.uid));
+      if (data.canWrite) data.running = !!(await containers.endpoint(data.ownerId).catch(() => null));
+      res.json(data);
+    } catch (e) { shareFail(res, e, 'open'); }
   });
 
   app.get('/api/shares/:id/file', requireSession, (req, res) => {
