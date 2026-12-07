@@ -10,8 +10,13 @@ const ID = '[A-Za-z0-9_-]+';
 const MAX_PROMPT = 20 * 1024; // как у остальных запросов страницы к шлюзу
 const BUSY = 'Сейчас помощником пользуются другие сотрудники, и свободных мест нет. Попробуйте через несколько минут.';
 
-// Имя гостя в начале его сообщения: по нему страница подписывает автора, а помощник понимает, кто к нему обращается
-const authorMark = (name) => `[[от: ${String(name || '').replace(/[\[\]\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'коллега'}]]`;
+// Имя и адрес почты гостя в начале его сообщения: «[[от: Имя | адрес]]». По имени страница подписывает автора, а помощник
+// понимает, кто к нему обращается, и относит «я», «мой», «моя почта» к этому человеку, а не к владельцу рабочего места.
+const authorMark = (name, email) => {
+  const who = String(name || '').replace(/[\[\]|\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'коллега';
+  const address = String(email || '').trim();
+  return /^[^\s\[\]|<>]{3,120}$/.test(address) && address.includes('@') ? `[[от: ${who} | ${address}]]` : `[[от: ${who}]]`;
+};
 
 module.exports = function guestRoutes(app, { requireSession, readSession, containers, people, proxy, basic, upload, publicUrl }) {
   const fail = (res, e, where) => {
@@ -83,6 +88,34 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
 
   app.post('/api/shared/:id/files/upload', requireSession, route('upload', (req, res, { ep }) => upload(ep, req, res)));
 
+  // В разговоре, где вместе с владельцем пишут гости, его сообщения тоже получают подпись «[[от: Имя | адрес]]»:
+  // помощник у каждого сообщения видит автора и не приписывает «я», «моя почта» одного человека другому.
+  app.post(`/api/oc/session/:sid/prompt`, requireSession, async (req, res, next) => {
+    if (!shares.hasWriters(uid(req), req.params.sid)) return next();
+    try {
+      const ep = await containers.endpoint(req.session.uid);
+      if (!ep) return res.status(409).json({ state: 'asleep', error: 'Помощник спит' });
+      containers.touch(req.session.uid);
+      const chunks = []; let size = 0;
+      for await (const c of req) { size += c.length; if (size > 1024 * 1024) return res.status(413).json({ error: 'Сообщение слишком длинное' }); chunks.push(c); }
+      let body = Buffer.concat(chunks);
+      try {
+        const data = JSON.parse(body.toString('utf8'));
+        if (typeof data?.text === 'string') {
+          data.text = `${authorMark(req.session.name || req.session.email, req.session.email)}\n${data.text}`;
+          body = Buffer.from(JSON.stringify(data));
+        }
+      } catch { /* не разобрали — передаём как есть */ }
+      const r = await fetch(`http://${ep.ip}:4096/api/session/${req.params.sid}/prompt`, {
+        method: 'POST', headers: { Authorization: basic(ep), 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(30000)
+      });
+      res.status(r.status).type(r.headers.get('content-type') || 'application/json').send(Buffer.from(await r.arrayBuffer()));
+    } catch (e) {
+      console.error('[oc] prompt', e.message);
+      if (!res.headersSent) res.status(502).json({ error: 'Помощник сейчас недоступен' });
+    }
+  });
+
   // ─── Запросы к OpenCode владельца: только этот разговор и файлы рабочей папки ───
   const oc = '/api/shared/:id/oc';
 
@@ -103,9 +136,9 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
     let text;
     try { text = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.text; } catch { text = null; }
     if (typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'Пустое сообщение' });
-    const name = req.session.name || req.session.email;
+    const mark = authorMark(req.session.name || req.session.email, req.session.email);
     await relay(res, await ocFetch(ep, `/session/${meta.sessionId}/prompt`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: `${authorMark(name)}\n${text}` })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: `${mark}\n${text}` })
     }));
   }));
 

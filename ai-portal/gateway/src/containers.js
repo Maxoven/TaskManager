@@ -72,6 +72,7 @@ async function create(user, memoryMb) {
       `AIPORTAL_TOKEN=${userToken(user.id)}`,
       `AIPORTAL_SCREEN=${S.screen}`,
       `AIPORTAL_USER_NAME=${user.name || ''}`,
+      `AIPORTAL_USER_EMAIL=${user.email || ''}`,
       'TZ=Europe/Moscow'
     ],
     HostConfig: {

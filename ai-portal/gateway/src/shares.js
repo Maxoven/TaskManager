@@ -118,8 +118,10 @@ function slimPart(part) {
   };
 }
 
+// В копии от метки автора «[[от: Имя | адрес]]» остаётся только имя: адрес нужен помощнику, читателям он ни к чему
+const AUTHOR_ADDRESS = /^(\[\[от: [^\]\n|]{1,80}) \| [^\]\n]{1,160}\]\]/;
 function slimMessage(m) {
-  if (m?.type === 'user') return { id: m.id, type: 'user', text: String(m.text || '') };
+  if (m?.type === 'user') return { id: m.id, type: 'user', text: String(m.text || '').replace(AUTHOR_ADDRESS, '$1]]') };
   if (m?.type === 'assistant') {
     const failed = m.finish === 'error' && m.error;
     return {
@@ -406,6 +408,9 @@ function unshare(ownerId, sessionId) {
   });
 }
 
+// В разговоре владельца пишут и другие люди — тогда и его собственные сообщения подписываются (index.js)
+const hasWriters = (ownerId, sessionId) => writersOf(findMine(ownerId, sessionId) || {}).length > 0;
+
 function allowed(id, userId) {
   const meta = ID_RE.test(id) ? index.get(id) : null;
   if (!meta || (meta.ownerId !== userId && !meta.recipients.includes(userId))) throw new ShareError('Этим разговором с вами больше не делятся.', 404);
@@ -468,4 +473,4 @@ function leave(id, userId) {
   });
 }
 
-module.exports = { ShareError, listFor, share, refresh, unshare, open, writable, watchWriter, fileOf, leave };
+module.exports = { ShareError, listFor, share, refresh, unshare, open, writable, watchWriter, hasWriters, fileOf, leave };

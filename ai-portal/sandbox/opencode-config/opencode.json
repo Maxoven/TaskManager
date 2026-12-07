@@ -93,7 +93,8 @@
     }
   },
   "instructions": [
-    "/etc/opencode/ultra-code.md"
+    "/etc/opencode/ultra-code.md",
+    "/tmp/aiportal-owner.md"
   ],
   "experimental": {
     "todo": true,

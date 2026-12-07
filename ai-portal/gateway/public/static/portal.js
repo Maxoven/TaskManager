@@ -410,15 +410,15 @@ function splitAttachments(text) {
 
 // В разговоре, где пишут несколько человек, сообщение гостя начинается с его имени: «[[от: Имя]]» ставит шлюз,
 // а помощник по нему понимает, кто к нему обращается. На странице это подпись над репликой; свои реплики — без подписи.
-const AUTHOR_RE = /^\[\[от: ([^\]\n]{1,80})\]\]\n?/;
-const markName = (name) => String(name || '').replace(/[\[\]\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80); // как в шлюзе
+const AUTHOR_RE = /^\[\[от: ([^\]\n|]{1,80})(?: \| [^\]\n]{1,160})?\]\]\n?/; // после имени может идти адрес почты — он для помощника
+const markName = (name) => String(name || '').replace(/[\[\]|\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80); // как в шлюзе
 function splitAuthor(fullText) {
   const text = String(fullText || '');
   const m = AUTHOR_RE.exec(text);
   const author = m ? m[1] : '';
   const me = markName(state.me?.user?.name || state.me?.user?.email);
-  // В чужом разговоре реплики без имени — автора разговора; в своём без имени — мои
-  const other = state.shared ? (author ? (author === me ? '' : author) : state.shared.ownerName || 'Автор разговора') : author;
+  // С именем — того, кто назван (моё имя — значит мои). Без имени: в чужом разговоре — автора разговора, в своём — мои
+  const other = author ? (author === me ? '' : author) : (state.shared ? state.shared.ownerName || 'Автор разговора' : '');
   return { other, text: m ? text.slice(m[0].length) : text };
 }
 

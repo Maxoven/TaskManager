@@ -50,5 +50,17 @@ keep chromium bash -c 'run_chromium "$@"' _ --no-sandbox --test-type --disable-d
   ${PROXY:+--proxy-server=$PROXY --proxy-bypass-list=172.30.0.1} \
   --window-position=0,0 --window-size="${W},${H}" --start-maximized --lang=ru about:blank
 
+# Кто хозяин рабочего места — отдельной страницей инструкции: помощник знает его имя и почту, не выясняя их каждый раз
+one_line() { printf '%s' "$1" | tr -d '\r\n`' | cut -c1-200; }
+{
+  echo '## The owner of this workspace'
+  echo
+  echo "Name: $(one_line "${AIPORTAL_USER_NAME:-}")"
+  echo "E-mail: $(one_line "${AIPORTAL_USER_EMAIL:-}")"
+  echo
+  echo 'This is the person you work for. In their messages «я», «мой», «моя почта», «моя подпись» mean this name and this address.'
+  echo 'If a value above is empty, ask the person instead of inventing it.'
+} > /tmp/aiportal-owner.md
+
 cd "$HOME/workspace"
 exec opencode serve --hostname 0.0.0.0 --port 4096
