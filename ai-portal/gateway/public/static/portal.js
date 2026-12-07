@@ -428,8 +428,10 @@ function userNodes(fullText, mine = false) {
   const { text, files } = splitAttachments(body);
   const node = el('div', { className: `message message-user${other && !mine ? ' message-other' : ''}` }, text);
   if (files.length) {
-    node.append(el('div', { className: 'file-chips' }, ...files.map(f =>
-      el('span', { className: 'file-chip', html: icon('file', 14) }, el('span', { textContent: base(f) })))));
+    // В копии чужого разговора приложенный файл можно скачать — если он попал в копию
+    node.append(el('div', { className: 'file-chips' }, ...files.map(f => (copyFile(f)
+      ? el('a', { className: 'file-chip file-chip-link', href: copyHref(f), download: base(f), title: 'Скачать', html: icon('download', 14) }, el('span', { textContent: base(f) }))
+      : el('span', { className: 'file-chip', html: icon('file', 14) }, el('span', { textContent: base(f) }))))));
   }
   return other && !mine ? [el('div', { className: 'message-author', textContent: other }), node] : [node];
 }
@@ -491,7 +493,7 @@ function buildFeed() {
   }
   flush();
   // Последняя неудача случилась на модели, у которой кончился оплаченный запас, — говорим это прямо и советуем другую модель
-  const spent = failures.length && !state.shared && spentModel();
+  const spent = failures.length && (!state.shared || canWriteShared()) && spentModel();
   if (spent) {
     const chosen = modelByKey(state.model);
     failures.at(-1).textContent = `У модели ${spent.name} закончился оплаченный запас. `
@@ -601,7 +603,7 @@ async function loadModelState() {
 }
 // Модель, на которой шёл открытый разговор, если у неё сейчас нет запаса
 function spentModel() {
-  const model = modelOfSession(state.sessions.find(s => s.id === state.currentId)) || modelByKey(state.model);
+  const model = (!state.shared && modelOfSession(state.sessions.find(s => s.id === state.currentId))) || modelByKey(state.model);
   return state.emptyModels.has(model.key) ? model : null;
 }
 
@@ -615,7 +617,9 @@ function toggleModelMenu(open) {
 
 function chooseModel(key) {
   state.model = key;
-  try { localStorage.setItem('aip_model', key); } catch { /* приватный режим */ }
+  // В чужом разговоре выбор относится только к нему; в своих — запоминается и для следующих разговоров
+  if (state.shared) state.shared.picked = true;
+  else { try { localStorage.setItem('aip_model', key); } catch { /* приватный режим */ } }
   renderModel();
   render(); // подсказка про закончившийся запас зависит от выбранной модели
   toggleModelMenu(false);
@@ -699,8 +703,10 @@ async function send(text) {
     const model = modelByKey(state.model);
     const wanted = { id: model.id, providerID: model.providerID };
     if (state.shared) {
-      // Чужой разговор: переходим в рабочее место автора (если оно спит — будим). Модель там та, что выбрал автор
+      // Чужой разговор: переходим в рабочее место автора (если оно спит — будим).
+      // Модель там та, что стоит в разговоре; выбрал другую сам — переключаем разговор на неё перед отправкой
       if (!guest()) await joinShared(true);
+      if (state.shared.picked) await oc(`/session/${state.currentId}/model`, { method: 'POST', body: { model: wanted } });
     } else if (!state.currentId) {
       const session = await oc('/session', { method: 'POST', body: { location: { directory: WORKSPACE }, model: wanted } });
       state.currentId = session.id;
@@ -910,12 +916,40 @@ document.addEventListener('click', (e) => {
   if (img) el('a', { href: img.src, download: base(img.dataset.file) }).click();
 });
 
+// Файлы копии чужого разговора: то, что приложили к сообщениям и что названо в разговоре. Лежат на сервере вместе с копией
+const reading = () => !!state.shared && !guest(); // чужой разговор открыт как копия (а не вживую, в рабочем месте автора)
+const copyFile = (file) => (reading() ? (state.shared.files || []).find(f => f.path === file && !f.big) : null);
+const copyHref = (file) => `/api/shares/${state.shared.id}/file?path=${encodeURIComponent(file)}`;
+const sizeText = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1).replace('.', ',')} МБ` : bytes >= 1024 ? `${Math.round(bytes / 1024)} КБ` : `${bytes || 0} Б`);
+
+function renderCopyFiles() {
+  const files = state.shared.files;
+  $('crumbs').replaceChildren(el('strong', { textContent: 'Файлы разговора' }));
+  if (!files) return $('file-list').replaceChildren(el('div', { className: 'working' }, el('span', { className: 'spinner' }), el('span', { textContent: 'Смотрим файлы…' })));
+  if (!files.length) {
+    return $('file-list').replaceChildren(el('div', { className: 'files-empty', textContent:
+      'В этом разговоре нет файлов. Сюда попадает то, что автор приложил к сообщениям, и то, что помощник для него подготовил.' }));
+  }
+  $('file-list').replaceChildren(...[...files].sort((a, b) => base(a.path).localeCompare(base(b.path), 'ru')).map(f => el('div', { className: 'file-row', html: icon('file', 18) },
+    ...(f.big
+      ? [el('span', { className: 'file-name file-name-big', title: f.path },
+          el('span', { textContent: base(f.path) }),
+          el('span', { className: 'file-sub', textContent: 'Слишком большой для копии — попросите у автора' }))]
+      : [el('span', { className: 'file-name', textContent: base(f.path), title: f.path }),
+          el('span', { className: 'file-note', textContent: sizeText(f.size) }),
+          el('a', { className: 'btn-small', href: copyHref(f.path), download: base(f.path), html: `${icon('download', 14)}Скачать` })]))));
+}
+
+let filesSeq = 0;
 async function loadFiles() {
+  const seq = ++filesSeq;
+  $('upload-btn').hidden = reading(); // в копию чужого разговора ничего не загружают
+  if (reading()) return renderCopyFiles();
   const dir = state.filesDir;
   renderCrumbs();
   try {
     const list = await oc(`/fs/list${dir ? `?path=${encodeURIComponent(dir)}` : ''}`);
-    if (dir !== state.filesDir) return;
+    if (seq !== filesSeq || dir !== state.filesDir) return;
     const entries = (Array.isArray(list) ? list : [])
       .map(e => ({ path: e.path.replace(/\/$/, ''), dir: e.type === 'directory' }))
       .map(e => ({ ...e, name: base(e.path) }))
@@ -935,6 +969,7 @@ async function loadFiles() {
           el('span', { className: 'file-name', textContent: e.name, title: e.name }),
           el('a', { className: 'btn-small', href: `${ocBase()}/fs/read/${encPath(e.path)}`, download: e.name, html: `${icon('download', 14)}Скачать` }))));
   } catch {
+    if (seq !== filesSeq) return;
     $('file-list').replaceChildren(el('div', { className: 'files-empty', textContent: 'Не получилось показать файлы. Попробуйте ещё раз.' }));
   }
 }
@@ -1053,10 +1088,12 @@ function renderShareBar() {
     const note = guest() ? ' · вы пишете в нём вместе. Помощник, экран и файлы здесь — автора'
       : state.shared.canWrite ? ' · вы можете писать в этом разговоре'
         : state.shared.updatedAt ? ` · обновлён ${when(state.shared.updatedAt)} · только чтение` : '';
-    bar.replaceChildren(
+    const files = guest() ? 0 : (state.shared.files || []).length; // вживую файлы и так в панели — все, что есть у автора
+    bar.replaceChildren(...[
       el('span', { html: icon('share', 16) }),
       el('span', { className: 'share-bar-text' }, 'Автор разговора: ', el('strong', { textContent: state.shared.ownerName || '…' }), note),
-      smallBtn('Убрать у себя', leaveShared));
+      files ? smallBtn(`Файлы: ${files}`, () => openPanel('files')) : null,
+      smallBtn('Убрать у себя', leaveShared)].filter(Boolean));
   } else if (share) {
     const writers = namesOf(share.writers || []);
     bar.replaceChildren(
@@ -1069,7 +1106,7 @@ function renderShareBar() {
   $('share-btn').hidden = !session;
   $('share-btn').setAttribute('aria-pressed', String(!!share));
   $('composer-wrap').hidden = !!state.shared && !state.shared.canWrite;
-  document.querySelector('.model-picker').hidden = !!state.shared; // в чужом разговоре модель выбирает автор
+  document.querySelector('.model-picker').hidden = !!state.shared && !state.shared.canWrite; // кто пишет, тот и выбирает модель
 }
 
 // Перейти в рабочее место автора чужого разговора: дальше переписка, экран и файлы — оттуда. wake — разбудить его, если спит
@@ -1091,12 +1128,14 @@ async function joinShared(wake) {
 // Подтянуть чужой разговор из рабочего места автора: сообщения целиком, идёт ли сейчас работа, ждёт ли помощник ответа
 async function syncLive() {
   const id = state.currentId;
-  const [, active, asks] = await Promise.all([
+  const [, active, asks, session] = await Promise.all([
     loadMessages(),
     oc('/session/active').catch(() => ({})),
-    oc(`/session/${id}/permission`).catch(() => [])
+    oc(`/session/${id}/permission`).catch(() => []),
+    oc(`/session/${id}`).catch(() => null)
   ]);
   if (!guest() || state.currentId !== id) return;
+  showSharedModel(session);
   state.busy = !!active?.[id];
   state.asks = Array.isArray(asks) ? asks : [];
   maybeShowScreen();
@@ -1112,7 +1151,21 @@ function leaveLive() {
   disconnectScreen();
   syncPanel();
 }
-function closeShared() { leaveLive(); state.shared = null; }
+function closeShared() {
+  if (!state.shared) return;
+  leaveLive();
+  state.shared = null;
+  state.filesDir = '';
+  if (state.panel.open && state.panel.tab === 'files') loadFiles(); // в панели были файлы чужого разговора — возвращаем свои
+}
+
+// В чужом разговоре, где мне можно писать, кнопка модели показывает ту, что стоит в разговоре, — пока я не выбрал другую сам
+function showSharedModel(session) {
+  const model = modelOfSession(session);
+  if (!model || state.shared?.picked || state.model === model.key) return;
+  state.model = model.key;
+  renderModel();
+}
 
 // Рабочее место автора уснуло — показываем копию разговора, как у тех, кто только читает
 function dropLive() {
@@ -1134,13 +1187,19 @@ async function openShared(id, quiet = false) {
     resetTurn();
     state.shared = { id, title: item?.title || '', ownerName: item?.ownerName || '', updatedAt: 0, canWrite: !!item?.canWrite };
     renderSessions(); renderShareBar(); closeSidebar();
+    if (state.panel.open && state.panel.tab === 'files') loadFiles();
     $('feed-inner').replaceChildren(el('div', { className: 'working' }, el('span', { className: 'spinner' }), el('span', { textContent: 'Открываем разговор…' })));
   }
   try {
     const data = await api(`/api/shares/${id}`);
     if (state.shared?.id !== id || guest() || (quiet && state.busy)) return;
-    state.shared = { id, title: data.title, ownerName: data.ownerName, updatedAt: data.updatedAt, canWrite: !!data.canWrite, sessionId: data.sessionId, live: false };
+    const picked = quiet && state.shared.picked; // модель, которую человек здесь уже выбрал сам, при обновлении копии не сбрасываем
+    state.shared = { id, title: data.title, ownerName: data.ownerName, updatedAt: data.updatedAt, canWrite: !!data.canWrite, sessionId: data.sessionId,
+      files: Array.isArray(data.files) ? data.files : [], live: false, picked };
+    if (data.canWrite && !picked) showSharedModel(data);
     state.messages = data.messages;
+    renderShareBar();
+    if (state.panel.open && state.panel.tab === 'files') loadFiles();
     if (item) item.unread = false;
     renderSessions();
     render(!quiet);
@@ -1274,7 +1333,9 @@ function renderShare() {
   const existing = shareOf(session.id);
   $('share-body').replaceChildren(...[
     el('p', { className: 'modal-description', textContent:
-      `Кому показать разговор «${titleOf(session)}»? Эти люди увидят его у себя в разделе «Поделились со мной» и смогут читать. Всё, что вы напишете в нём дальше, они тоже увидят. Файлы из разговора им не передаются — только переписка и картинки.` }),
+      `Кому показать разговор «${titleOf(session)}»? Эти люди увидят его у себя в разделе «Поделились со мной» и смогут читать. Всё, что вы напишете в нём дальше, они тоже увидят. Вместе с перепиской они получат файлы этого разговора: то, что вы приложили к сообщениям, и то, что в нём названо, — например, документы, которые подготовил помощник. Остальные ваши файлы им не видны.` }),
+    existing?.files?.length ? el('p', { className: 'field-hint share-files-hint', textContent:
+      `Сейчас с разговором передаются файлы: ${existing.files.map(f => `«${base(f.path)}»`).join(', ')}.` }) : null,
     el('p', { className: 'field-hint share-write-hint', textContent:
       'Тот, у кого отмечено «может писать», продолжает разговор вместе с вами. Помощник при этом работает от вашего имени — с вашими задачами, почтой и файлами, — а человек видит ваш «Экран помощника» и ваши «Файлы». Отмечайте только тех, кому доверяете.' }),
     sh.error ? el('div', { className: 'error', textContent: sh.error, attrs: { role: 'alert' } }) : null,
@@ -1740,7 +1801,7 @@ function initStatic() {
       onDrop(e.dataTransfer.files);
     });
   };
-  dropZone($('body-files'), (files) => uploadFiles(files, state.filesDir), 'files-drop');
+  dropZone($('body-files'), (files) => { if (!reading()) uploadFiles(files, state.filesDir); }, 'files-drop');
   dropZone(document.querySelector('.chat'), attach);
 
   document.addEventListener('visibilitychange', () => {

@@ -2,13 +2,16 @@
 // Кому владелец разрешил, тот ещё и пишет в нём — уже не в копии, а в рабочем месте владельца (guestRoutes.js).
 // Разговор живёт в среде владельца, а она спит, когда его нет, — поэтому получатели читают копию, которую шлюз хранит у себя
 // (data/shares/<id>/). Копия обновляется сама после каждого ответа помощника, пока владелец продолжает разговор.
-// В копию попадает только то, что видно в переписке: реплики, ответы, подписи шагов и картинки из ответов.
-// Содержимое шагов (что помощник читал и выполнял) в копию не попадает.
+// В копию попадает то, что видно в переписке: реплики, ответы, подписи шагов, картинки из ответов — и файлы разговора:
+// то, что человек приложил к сообщениям, и файлы рабочей папки, названные в разговоре (что помощник подготовил, читал, упомянул).
+// Остальные файлы владельца и содержимое шагов (что помощник читал и выполнял) в копию не попадают.
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
+const { Readable, Transform } = require('stream');
+const { pipeline } = require('stream/promises');
 
 const DIR = process.env.SHARES_DIR || path.join(__dirname, '..', 'data', 'shares');
 const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
@@ -16,6 +19,13 @@ const MAX_RECIPIENTS = 50;
 const MAX_MESSAGES_BYTES = 8 * 1024 * 1024;
 const MAX_IMAGES = 40;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_FILES = 60;                        // файлов в одной копии, вместе с картинками
+const MAX_FILE_BYTES = 50 * 1024 * 1024;     // один файл
+const MAX_COPY_BYTES = 200 * 1024 * 1024;    // все файлы одной копии
+const MAX_TREE = 1000;                       // сколько файлов рабочей папки просматриваем
+const MAX_TALK = 1.5 * 1024 * 1024;          // сколько текста разговора просматриваем в поисках названий файлов
+const WORKSPACE = '/home/user/workspace/';
+const ATTACH_HEAD = 'К сообщению приложены файлы (лежат в рабочей папке):'; // так страница дописывает вложения к сообщению (portal.js)
 const IMAGE_TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
 
 class ShareError extends Error {
@@ -155,46 +165,175 @@ async function readSession(ep, sessionId) {
   }
   const messages = raw.map(slimMessage).filter(Boolean);
   const title = !session.title || /^new session/i.test(session.title) ? 'Новый разговор' : String(session.title).slice(0, 200);
-  return { title, messages };
+  const model = session.model?.id && session.model?.providerID ? { id: String(session.model.id), providerID: String(session.model.providerID) } : undefined;
+  return { title, messages, raw, model };
 }
 
-async function copyImages(ep, files, dir) {
+// ─── Файлы разговора ────────────────────────────────────────────────────────
+// У разговора нет своей папки: рабочая папка у человека одна на все разговоры. Файлами разговора считаем
+// вложения к сообщениям, то, что помощник записал, и файлы рабочей папки, чьё название встречается в разговоре.
+
+// Путь внутри рабочей папки — или null, если это не он (служебное, скрытое, выход наружу)
+function workspaceFile(value) {
+  let file = String(value || '').trim().normalize('NFC');
+  if (file.startsWith(WORKSPACE)) file = file.slice(WORKSPACE.length);
+  file = file.replace(/^(\.\/)+/, '');
+  const parts = file.split('/');
+  if (!file || file.length > 400 || file.startsWith('/') || parts.some(s => !s || s === '..' || s.startsWith('.') || s === 'node_modules')) return null;
+  return file;
+}
+
+const strings = (value, out, depth = 0) => {
+  if (typeof value === 'string') out.push(value.slice(0, 20000));
+  else if (value && typeof value === 'object' && depth < 4) for (const v of Object.values(value)) strings(v, out, depth + 1);
+};
+
+// Что о файлах сказано в разговоре: названные прямо (вложения, записанное помощником) и весь текст, где ищем названия
+function talkOf(raw) {
+  const direct = new Set();
+  const texts = [];
+  for (const m of raw) {
+    if (m?.type === 'user') {
+      const text = String(m.text || '');
+      texts.push(text);
+      const at = text.indexOf(ATTACH_HEAD);
+      if (at >= 0) for (const line of text.slice(at + ATTACH_HEAD.length).split('\n')) direct.add(workspaceFile(line.replace(/^\s*-\s*/, '')));
+    } else if (m?.type === 'assistant') {
+      for (const part of m.content || []) {
+        if (part?.type === 'text') texts.push(String(part.text || ''));
+        if (part?.type !== 'tool') continue;
+        const input = part.state?.input;
+        strings(input, texts);
+        if (['write', 'edit', 'patch'].includes(part.name)) direct.add(workspaceFile(input?.path || input?.filePath));
+      }
+    }
+  }
+  direct.delete(null);
+  let text = '';
+  for (let i = texts.length - 1; i >= 0 && text.length < MAX_TALK; i--) text += `\n${texts[i]}`; // не влезло — важнее конец разговора
+  return { direct: [...direct], text: text.normalize('NFC') };
+}
+
+// Все файлы рабочей папки (без скрытых и служебных)
+async function workspaceFiles(ep) {
+  const files = [];
+  const dirs = [''];
+  for (let seen = 0; dirs.length && seen < 300 && files.length < MAX_TREE; seen++) {
+    const dir = dirs.shift();
+    let list;
+    try { list = await ocJson(ep, `/fs/list${dir ? `?path=${encodeURIComponent(dir)}` : ''}`); } catch { continue; }
+    for (const entry of (Array.isArray(list?.data) ? list.data : [])) {
+      const file = workspaceFile(String(entry?.path || '').replace(/\/$/, ''));
+      if (!file) continue;
+      if (entry.type === 'directory') dirs.push(file);
+      else if (files.length < MAX_TREE) files.push(file);
+    }
+  }
+  return files;
+}
+
+// Какие из файлов названы в тексте. Ищем путь целиком и само название (с расширением), от длинных к коротким:
+// «Отчёт.xlsx» внутри уже найденного «Годовой отчёт.xlsx» за отдельный файл не считается.
+const WORD = /[\p{L}\p{N}]/u;
+async function namedIn(files, text) {
+  const needles = [];
+  for (const file of files) {
+    const name = file.split('/').pop();
+    if (file.includes('/')) needles.push({ file, needle: file });
+    if (name.length >= 4 && /\.[^.\s]{1,8}$/.test(name)) needles.push({ file, needle: name });
+  }
+  needles.sort((a, b) => b.needle.length - a.needle.length);
+  const taken = new Uint8Array(text.length);
+  const found = new Set();
+  let n = 0;
+  for (const { file, needle } of needles) {
+    if (++n % 100 === 0) await new Promise(setImmediate); // длинный разговор и много файлов — не задерживаем остальных
+    let from = 0, at;
+    while ((at = text.indexOf(needle, from)) >= 0) {
+      const end = at + needle.length;
+      from = end;
+      if (taken[at] || taken[end - 1] || WORD.test(text[at - 1] || '') || WORD.test(text[end] || '')) continue;
+      taken.fill(1, at, end);
+      found.add(file);
+    }
+  }
+  return files.filter(f => found.has(f));
+}
+
+const fileName = (file) => crypto.createHash('sha1').update(file).digest('hex');
+
+// Скачать файл из рабочей папки в dir. Не изменился с прошлой копии (old) — берём прошлый, не скачивая заново.
+// Возвращает запись для описания копии; null — файла нет; big — есть, но в копию не помещается.
+async function copyFile(ep, file, dir, old, oldDir, room, limit) {
+  const encoded = file.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+  const r = await fetch(`http://${ep.ip}:4096/api/fs/read/${encoded}`, { headers: { Authorization: basic(ep) }, signal: AbortSignal.timeout(180000) });
+  if (!r.ok) { await r.body?.cancel().catch(() => {}); return null; }
+  const etag = r.headers.get('etag') || '';
+  const name = fileName(file);
+  const target = path.join(dir, name);
+  if (old?.name && etag && old.etag === etag && old.size <= room) {
+    await r.body?.cancel().catch(() => {});
+    try {
+      await fsp.link(path.join(oldDir, old.name), target).catch(() => fsp.copyFile(path.join(oldDir, old.name), target));
+      return { path: file, name, size: old.size, etag };
+    } catch { /* прошлой копии файла нет — скачаем */ return copyFile(ep, file, dir, null, oldDir, room, limit); }
+  }
+  const max = Math.min(limit, room);
+  if (Number(r.headers.get('content-length') || 0) > max) { await r.body?.cancel().catch(() => {}); return { path: file, big: true }; }
+  let size = 0;
+  const counter = new Transform({ transform(chunk, enc, done) { size += chunk.length; done(size > max ? new Error('big') : null, chunk); } });
+  try {
+    await pipeline(Readable.fromWeb(r.body), counter, fs.createWriteStream(target));
+  } catch (e) {
+    await fsp.rm(target, { force: true });
+    return e.message === 'big' ? { path: file, big: true } : null;
+  }
+  if (!size) { await fsp.rm(target, { force: true }); return null; }
+  return { path: file, name, size, etag };
+}
+
+// Собрать файлы копии в dir: картинки из ответов (они нужны самой переписке) и файлы разговора
+async function copyFiles(ep, images, documents, dir, old, oldDir) {
   await fsp.rm(dir, { recursive: true, force: true });
   await fsp.mkdir(dir, { recursive: true });
+  const before = new Map((old || []).map(f => [f.path, f]));
   const saved = [];
-  for (const file of files) {
+  let room = MAX_COPY_BYTES;
+  const order = [...images.map(file => [file, MAX_IMAGE_BYTES]), ...documents.filter(f => !images.includes(f)).map(file => [file, MAX_FILE_BYTES])];
+  for (const [file, limit] of order.slice(0, MAX_FILES)) {
     try {
-      const encoded = file.split('/').filter(Boolean).map(encodeURIComponent).join('/');
-      const r = await fetch(`http://${ep.ip}:4096/api/fs/read/${encoded}`, { headers: { Authorization: basic(ep) }, signal: AbortSignal.timeout(30000) });
-      if (!r.ok) continue;
-      const buffer = Buffer.from(await r.arrayBuffer());
-      if (!buffer.length || buffer.length > MAX_IMAGE_BYTES) continue;
-      const name = crypto.createHash('sha1').update(file).digest('hex');
-      await fsp.writeFile(path.join(dir, name), buffer);
-      saved.push({ path: file, name });
-    } catch { /* картинки нет или среда не ответила — в копии будет подпись вместо неё */ }
+      const entry = await copyFile(ep, file, dir, before.get(file), oldDir, room, limit);
+      if (!entry) continue; // файла уже нет или среда не ответила
+      if (entry.size) room -= entry.size;
+      saved.push(entry);
+    } catch { /* среда не ответила — в копии будет подпись вместо картинки, файла в списке не будет */ }
   }
   return saved;
 }
 
-// Снять свежую копию разговора в папку описания meta (meta при этом дополняется названием, временем и списком картинок)
+// Снять свежую копию разговора в папку описания meta (meta при этом дополняется названием, временем и списком файлов)
 async function snapshot(meta, ep) {
-  const { title, messages } = await readSession(ep, meta.sessionId);
+  const { title, messages, raw, model } = await readSession(ep, meta.sessionId);
   const body = JSON.stringify(messages);
   if (Buffer.byteLength(body) > MAX_MESSAGES_BYTES) throw new ShareError('Разговор слишком большой, чтобы им поделиться.', 413);
   const dir = dirOf(meta.id);
   await fsp.mkdir(dir, { recursive: true });
-  const files = await copyImages(ep, imageFiles(messages), path.join(dir, 'files.new'));
+  const talk = talkOf(raw);
+  const named = await namedIn(await workspaceFiles(ep), talk.text);
+  const documents = [...new Set([...talk.direct, ...named])];
+  const files = await copyFiles(ep, imageFiles(messages), documents, path.join(dir, 'files.new'), meta.files, path.join(dir, 'files'));
   await fsp.writeFile(path.join(dir, 'messages.json.tmp'), body);
   await fsp.rename(path.join(dir, 'messages.json.tmp'), path.join(dir, 'messages.json'));
   await fsp.rm(path.join(dir, 'files'), { recursive: true, force: true });
   await fsp.rename(path.join(dir, 'files.new'), path.join(dir, 'files'));
-  meta.title = title; meta.files = files; meta.updatedAt = Date.now();
+  meta.title = title; meta.files = files; meta.model = model; meta.updatedAt = Date.now();
 }
 
 // ─── Действия ───────────────────────────────────────────────────────────────
 const writersOf = (m) => (Array.isArray(m.writers) ? m.writers : []); // у старых записей права писать нет ни у кого
-const mineView = (m) => ({ id: m.id, sessionId: m.sessionId, title: m.title, recipients: m.recipients, writers: writersOf(m), updatedAt: m.updatedAt });
+// Что из файлов копии показываем людям: путь и размер; big — файл есть, но в копию не поместился
+const filesView = (m) => (m.files || []).map(f => (f.big ? { path: f.path, big: true } : { path: f.path, size: f.size }));
+const mineView = (m) => ({ id: m.id, sessionId: m.sessionId, title: m.title, recipients: m.recipients, writers: writersOf(m), updatedAt: m.updatedAt, files: filesView(m) });
 const inboxView = (m, userId) => ({
   id: m.id, title: m.title, ownerId: m.ownerId, ownerName: m.ownerName, updatedAt: m.updatedAt,
   canWrite: writersOf(m).includes(userId), unread: (m.seen?.[userId] || 0) < m.updatedAt
@@ -303,16 +442,16 @@ async function open(id, userId) {
   const canWrite = writersOf(meta).includes(userId);
   return {
     id: meta.id, title: meta.title, ownerId: meta.ownerId, ownerName: meta.ownerName, updatedAt: meta.updatedAt, messages,
-    canWrite, ...(canWrite ? { sessionId: meta.sessionId } : {})
+    files: filesView(meta), canWrite, ...(canWrite ? { sessionId: meta.sessionId, model: meta.model } : {})
   };
 }
 
-function imageOf(id, userId, file) {
+// Файл из копии. type есть только у картинок: их показывает сама переписка, остальное отдаётся на скачивание.
+function fileOf(id, userId, file) {
   const meta = allowed(id, userId);
-  const saved = (meta.files || []).find(f => f.path === file);
-  const type = IMAGE_TYPES[String(file).split('.').pop().toLowerCase()];
-  if (!saved || !type) throw new ShareError('Картинка не найдена.', 404);
-  return { file: path.join(dirOf(id), 'files', saved.name), type };
+  const saved = (meta.files || []).find(f => f.path === file && f.name);
+  if (!saved) throw new ShareError('Файл не найден.', 404);
+  return { file: path.join(dirOf(id), 'files', saved.name), name: String(file).split('/').pop(), type: IMAGE_TYPES[String(file).split('.').pop().toLowerCase()] };
 }
 
 // Получатель убирает разговор из своего списка
@@ -329,4 +468,4 @@ function leave(id, userId) {
   });
 }
 
-module.exports = { ShareError, listFor, share, refresh, unshare, open, writable, watchWriter, imageOf, leave };
+module.exports = { ShareError, listFor, share, refresh, unshare, open, writable, watchWriter, fileOf, leave };

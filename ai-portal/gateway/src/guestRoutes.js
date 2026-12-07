@@ -149,6 +149,8 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
   const passes = (sid) => {
     const s = sid.replace(/[^A-Za-z0-9_-]/g, '');
     return [
+      ['GET', new RegExp(`^/session/${s}$`)],
+      ['POST', new RegExp(`^/session/${s}/model$`)], // кто пишет, тот и выбирает, какая модель ему ответит
       ['GET', new RegExp(`^/session/${s}/message$`)],
       ['POST', new RegExp(`^/session/${s}/interrupt$`)],
       ['GET', new RegExp(`^/session/${s}/permission$`)],

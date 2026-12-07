@@ -64,9 +64,16 @@ module.exports = function shareRoutes(app, { requireSession, json, containers, p
 
   app.get('/api/shares/:id/file', requireSession, (req, res) => {
     try {
-      const image = shares.imageOf(req.params.id, Number(req.session.uid), String(req.query.path || ''));
-      res.setHeader('Cache-Control', 'private, max-age=300');
-      res.type(image.type).sendFile(image.file, (err) => { if (err && !res.headersSent) res.status(404).json({ error: 'Картинка не найдена.' }); });
+      const found = shares.fileOf(req.params.id, Number(req.session.uid), String(req.query.path || ''));
+      const missing = (err) => { if (err && !res.headersSent) res.status(404).json({ error: 'Файл не найден.' }); };
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (found.type) {
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        return res.type(found.type).sendFile(found.file, missing);
+      }
+      // Документы только скачиваются: открытый прямо на портале чужой файл (например, страница) мог бы действовать от имени читателя
+      res.setHeader('Cache-Control', 'private, no-cache');
+      res.type('application/octet-stream').download(found.file, found.name, missing);
     } catch (e) { shareFail(res, e, 'file'); }
   });
 
