@@ -5,6 +5,7 @@
 // Из разговоров гостю виден один — тот, которым поделились: адреса привязаны к нему, чужие события из потока вырезаются.
 const http = require('http');
 const shares = require('./shares');
+const { notePrompt } = require('./sitesMcp');
 
 const ID = '[A-Za-z0-9_-]+';
 const MAX_PROMPT = 20 * 1024; // как у остальных запросов страницы к шлюзу
@@ -91,6 +92,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
   // В разговоре, где вместе с владельцем пишут гости, его сообщения тоже получают подпись «[[от: Имя | адрес]]»:
   // помощник у каждого сообщения видит автора и не приписывает «я», «моя почта» одного человека другому.
   app.post(`/api/oc/session/:sid/prompt`, requireSession, async (req, res, next) => {
+    notePrompt(uid(req), null); // пишет сам хозяин — навык «Сайты» знает, что последнее слово было его
     if (!shares.hasWriters(uid(req), req.params.sid)) return next();
     try {
       const ep = await containers.endpoint(req.session.uid);
@@ -137,6 +139,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
     try { text = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.text; } catch { text = null; }
     if (typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'Пустое сообщение' });
     const mark = authorMark(req.session.name || req.session.email, req.session.email);
+    notePrompt(meta.ownerId, req.session.name || req.session.email); // навык «Сайты»: по слову гостя сайт не выкладывается
     await relay(res, await ocFetch(ep, `/session/${meta.sessionId}/prompt`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: `${mark}\n${text}` })
     }));

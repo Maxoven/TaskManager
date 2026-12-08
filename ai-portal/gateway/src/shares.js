@@ -182,6 +182,7 @@ function workspaceFile(value) {
   file = file.replace(/^(\.\/)+/, '');
   const parts = file.split('/');
   if (!file || file.length > 400 || file.startsWith('/') || parts.some(s => !s || s === '..' || s.startsWith('.') || s === 'node_modules')) return null;
+  if (parts[0] === 'sites') return null; // рабочие копии сайтов (навык «Сайты») в копии разговоров не попадают
   return file;
 }
 

@@ -136,8 +136,9 @@ async function answer(userId, msg, log) {
   }
 }
 
-// Один запрос JSON-RPC (или пачка) → обычный JSON-ответ; уведомления ответа не требуют
-async function handleWebMcp(req, res, userId, raw, log) {
+// Один запрос JSON-RPC (или пачка) → обычный JSON-ответ; уведомления ответа не требуют.
+// answer(msg) отвечает на один запрос; общий разбор — для всех встроенных MCP-серверов шлюза.
+async function serveJsonRpc(req, res, raw, answer, tag) {
   const json = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
   if (req.method !== 'POST') {
     res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' });
@@ -151,9 +152,9 @@ async function handleWebMcp(req, res, userId, raw, log) {
     }
     if (msg.id === undefined || msg.id === null) return null; // уведомление
     try {
-      return { jsonrpc: '2.0', id: msg.id, result: await answer(userId, msg, log) };
+      return { jsonrpc: '2.0', id: msg.id, result: await answer(msg) };
     } catch (e) {
-      if (!e.code) console.error('[web]', msg.method, e);
+      if (!e.code) console.error(`[${tag}]`, msg.method, e);
       return { jsonrpc: '2.0', id: msg.id, error: { code: e.code || -32603, message: e.code ? e.message : 'Internal error' } };
     }
   };
@@ -162,4 +163,6 @@ async function handleWebMcp(req, res, userId, raw, log) {
   return json(200, Array.isArray(body) ? replies : replies[0]);
 }
 
-module.exports = { handleWebMcp, TOOLS };
+const handleWebMcp = (req, res, userId, raw, log) => serveJsonRpc(req, res, raw, (msg) => answer(userId, msg, log), 'web');
+
+module.exports = { handleWebMcp, serveJsonRpc, TOOLS };

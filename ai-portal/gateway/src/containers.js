@@ -174,6 +174,35 @@ async function exec(userId, cmd) {
   return { code: info.ExitCode, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') };
 }
 
+// Папка в среде человека ↔ архив tar. Делает сам Docker на стороне сервера: программам внутри среды мы тут не доверяем.
+async function putArchive(userId, dir, stream) {
+  await docker.getContainer(nameFor(userId)).putArchive(stream, { path: dir });
+}
+async function getArchive(userId, dir) {
+  try {
+    return await docker.getContainer(nameFor(userId)).getArchive({ path: dir });
+  } catch (e) {
+    if (e.statusCode === 404) return null; // такой папки нет
+    throw e;
+  }
+}
+
+// Программа сайта в своём контейнере (см. server/esc-api-container.sh): перезапуск и последние строки её вывода
+async function restartService(name) {
+  await docker.getContainer(name).restart({ t: 5 });
+}
+async function serviceLogs(name, lines = 25) {
+  try {
+    const raw = await docker.getContainer(name).logs({ stdout: true, stderr: true, tail: lines });
+    const out = [];
+    for (let i = 0; i + 8 <= raw.length;) { // кадры Docker: 8 байт заголовка, затем текст
+      const size = raw.readUInt32BE(i + 4);
+      out.push(raw.subarray(i + 8, i + 8 + size)); i += 8 + size;
+    }
+    return Buffer.concat(out).toString('utf8').trim();
+  } catch { return ''; }
+}
+
 async function stop(userId) {
   const id = Number(userId);
   cache.delete(id);
@@ -207,4 +236,4 @@ function startReaper() {
   }, 60000).unref();
 }
 
-module.exports = { ensureRunning, endpoint, exec, stop, status, touch, listRunning, listRunningDetailed, startReaper };
+module.exports = { ensureRunning, endpoint, exec, putArchive, getArchive, restartService, serviceLogs, stop, status, touch, listRunning, listRunningDetailed, startReaper };

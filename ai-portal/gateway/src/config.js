@@ -56,7 +56,26 @@ module.exports = {
     cooldownMs: 30000
   },
 
+  // Сайты, которые помощник может править и выкладывать (sitesMcp.js). По умолчанию навык выключен у всех;
+  // включает и выключает его только администратор командой на сервере: node bin/sites.js (см. README).
+  //   pages   — готовые страницы: папка целиком отдаётся посетителям
+  //   program — программа сайта в своём изолированном контейнере: после выкладки перезапускается и проверяется
+  //   keep    — «живые» папки (данные, загрузки посетителей): их не копируем, не выкладываем и не откатываем
+  //   access  — каким разрешением открывается (программа ecosana.club — тем же, что и её страницы)
+  sites: {
+    dataDir: process.env.SITES_DATA || require('path').join(__dirname, '..', 'data', 'sites'),
+    list: process.env.SITES_CONFIG ? JSON.parse(require('fs').readFileSync(process.env.SITES_CONFIG, 'utf8')) : [
+      { id: 'vakulenko.club', url: 'https://vakulenko.club', dir: '/var/www/vakulenko.club', pages: true },
+      { id: 'ecosana.club', url: 'https://ecosana.club', dir: '/var/www/ecosanaclub', pages: true },
+      {
+        id: 'ecosana.club-program', access: 'ecosana.club', url: 'https://ecosana.club/api/posts', dir: '/var/www/ecosanaclub-api',
+        keep: ['data', 'uploads'], program: { container: 'esc-api', health: 'http://127.0.0.1:3002/api/posts' }
+      }
+    ]
+  },
+
   sandbox: {
+    uid: num(process.env.SANDBOX_UID, 2000), // пользователь «user» внутри среды
     image: process.env.SANDBOX_IMAGE || 'aiportal-sandbox:latest',
     network: 'aiportal',
     runtime: process.env.SANDBOX_RUNTIME || 'runsc',

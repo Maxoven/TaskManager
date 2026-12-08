@@ -420,3 +420,4 @@ server.listen(config.port, '127.0.0.1', () => console.log(`🚀 Портал: 12
 startLlmProxy();
 containers.startReaper();
 require('./memwatch').startMemwatch();
+require('./sitesSync').start();

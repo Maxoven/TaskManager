@@ -1,5 +1,6 @@
 // Прокси моделей для сред: /deepseek/v1/chat/completions, /zai/v1/chat/completions и /giga/v1/chat/completions (GigaChat, через gigachat.js),
-// а также /mcp/taskmanager (Task Manager и почта), /mcp/web (поиск в интернете через DeepSeek) и выход сред на сайты (egress.js):
+// а также /mcp/taskmanager (Task Manager и почта), /mcp/web (поиск в интернете через DeepSeek), /mcp/sites (правка и выкладка
+// сайтов — только тем, кому включил администратор) и выход сред на сайты (egress.js):
 // среды используют этот же порт как обычный веб-прокси.
 // Проверяет токен среды и модель из разрешённого списка, подставляет настоящий ключ, пишет расход по людям.
 const http = require('http');
@@ -11,6 +12,7 @@ const { verifyToken } = require('./tokens');
 const containers = require('./containers');
 const { handleTaskmanagerMcp } = require('./taskmanagerMcp');
 const { handleWebMcp } = require('./webMcp');
+const { handleSitesMcp } = require('./sitesMcp');
 const egress = require('./egress');
 const gigachat = require('./gigachat');
 
@@ -91,12 +93,13 @@ const bearer = (req) => verifyToken((req.headers.authorization || '').replace(/^
 
 async function handle(req, res) {
   if (egress.handleHttp(req, res)) return; // среда открывает сайт по http:// через прокси
-  if (req.url === '/mcp/taskmanager' || req.url === '/mcp/web') {
+  if (req.url === '/mcp/taskmanager' || req.url === '/mcp/web' || req.url === '/mcp/sites') {
     const uid = bearer(req);
     if (uid === null) return send(res, 401, 'Неверный токен среды');
     containers.touch(uid);
     let raw;
     try { raw = await readBody(req); } catch (e) { return send(res, e.status || 400, e.message); }
+    if (req.url === '/mcp/sites') return handleSitesMcp(req, res, uid, raw);
     return req.url === '/mcp/web' ? handleWebMcp(req, res, uid, raw, logUsage) : handleTaskmanagerMcp(req, res, uid, raw);
   }
   const m = /^\/(deepseek|zai|giga)\/v1\/(.+?)(\?.*)?$/.exec(req.url);

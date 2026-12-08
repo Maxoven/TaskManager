@@ -8,7 +8,7 @@ const containers = require('./containers');
 const CONFIG_FILE = '/home/user/.config/opencode/opencode.json';
 const NAMES_FILE = '/home/user/.config/opencode/portal-services.json';
 const SECRETS_DIR = '/home/user/.secrets';
-const BUILTIN = new Set(['browser', 'taskmanager', 'web']);
+const BUILTIN = new Set(['browser', 'taskmanager', 'web', 'sites']);
 
 // Проверено с сервера: отдают страницу входа. Notion, GitHub, Miro, Zapier из России недоступны.
 // Сервисы Google требуют своего OAuth-клиента (GOOGLE_OAUTH_CLIENT_ID) — пока его нет, показываем «скоро».
@@ -198,9 +198,23 @@ async function disconnect(userId, ep, id) {
   return { state: 'off' };
 }
 
+// Служебный сервис портала в настройках человека: шлюз сам добавляет его и сам убирает (server = null).
+// Человек им не управляет и в «Сервисах» его не видит. Возвращает true, если настройки пришлось менять.
+async function setBuiltin(userId, ep, id, server) {
+  const cfg = await readJson(userId, CONFIG_FILE);
+  const has = cfg.mcp?.servers?.[id];
+  if (server ? JSON.stringify(has) === JSON.stringify(server) : !has) return false;
+  cfg.mcp = cfg.mcp && typeof cfg.mcp === 'object' ? cfg.mcp : {};
+  cfg.mcp.servers = cfg.mcp.servers && typeof cfg.mcp.servers === 'object' ? cfg.mcp.servers : {};
+  if (server) cfg.mcp.servers[id] = server; else delete cfg.mcp.servers[id];
+  await writeFile(ep, CONFIG_FILE, JSON.stringify(cfg, null, 2) + '\n');
+  await reloadAndWait(ep, id, !!server);
+  return true;
+}
+
 // Task Manager перечитывает список инструментов (после подключения почты в нём появляются инструменты почты)
 async function refreshTaskmanager(ep) {
   await oc(ep, 'POST', '/api/location/reload').catch(() => {});
 }
 
-module.exports = { list, connect, disconnect, attemptStatus, cancelAttempt, refreshTaskmanager, ServiceError, ID_RE };
+module.exports = { list, connect, disconnect, attemptStatus, cancelAttempt, refreshTaskmanager, setBuiltin, ServiceError, ID_RE };
