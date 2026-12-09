@@ -217,4 +217,7 @@ async function refreshTaskmanager(ep) {
   await oc(ep, 'POST', '/api/location/reload').catch(() => {});
 }
 
-module.exports = { list, connect, disconnect, attemptStatus, cancelAttempt, refreshTaskmanager, setBuiltin, ServiceError, ID_RE };
+module.exports = {
+  list, connect, disconnect, attemptStatus, cancelAttempt, refreshTaskmanager, setBuiltin, ServiceError, ID_RE,
+  inner: { oc, mcpList, writeFile, readJson, BUILTIN, CATALOG_BY_ID: byId, NAMES_FILE } // для servicesNote.js
+};

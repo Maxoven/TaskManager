@@ -62,5 +62,12 @@ one_line() { printf '%s' "$1" | tr -d '\r\n`' | cut -c1-200; }
   echo 'If a value above is empty, ask the person instead of inventing it.'
 } > /tmp/aiportal-owner.md
 
+# Что подключено сейчас — третья страница инструкции; её ведёт шлюз (servicesNote.js). До первой сверки — заглушка.
+CONNECTED="$HOME/.config/opencode/portal-connected.md"
+if [ ! -s "$CONNECTED" ]; then
+  mkdir -p "$(dirname "$CONNECTED")"
+  printf '%s\n\n%s\n' '## What is connected right now' 'The list is being prepared. Until it appears, look at the tools you actually have.' > "$CONNECTED"
+fi
+
 cd "$HOME/workspace"
 exec opencode serve --hostname 0.0.0.0 --port 4096

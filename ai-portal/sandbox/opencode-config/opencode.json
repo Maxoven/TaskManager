@@ -94,7 +94,8 @@
   },
   "instructions": [
     "/etc/opencode/ultra-code.md",
-    "/tmp/aiportal-owner.md"
+    "/tmp/aiportal-owner.md",
+    "/home/user/.config/opencode/portal-connected.md"
   ],
   "experimental": {
     "todo": true,

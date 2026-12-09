@@ -42,4 +42,25 @@ async function handleTaskmanagerMcp(req, res, userId, body) {
   res.end(Buffer.from(await upstream.arrayBuffer()));
 }
 
-module.exports = { handleTaskmanagerMcp };
+// Какие инструменты Task Manager есть у человека сейчас (так шлюз узнаёт, подключена ли почта: тогда среди них есть mail_…).
+// null — не узнали.
+async function taskmanagerTools(userId) {
+  const r = await fetch(`${config.taskmanagerApi}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${mcpToken(userId)}`, 'X-Lang': 'ru' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!r.ok) return null;
+  const text = await r.text();
+  let data;
+  try { data = JSON.parse(text); } catch {
+    // ответ потоком событий: берём последнюю строку data:
+    const line = text.split('\n').reverse().find(l => l.startsWith('data:'));
+    try { data = JSON.parse(line.slice(5)); } catch { return null; }
+  }
+  const tools = data?.result?.tools;
+  return Array.isArray(tools) ? tools.map(t => String(t.name)) : null;
+}
+
+module.exports = { handleTaskmanagerMcp, taskmanagerTools };

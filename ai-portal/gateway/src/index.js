@@ -17,6 +17,8 @@ const config = require('./config');
 const containers = require('./containers');
 const { startLlmProxy, emptyProviders } = require('./llm');
 const services = require('./services');
+const sitesAccess = require('./sitesAccess');
+const servicesNote = require('./servicesNote');
 const people = require('./people');
 
 const COOKIE = 'aip_session';
@@ -296,7 +298,9 @@ app.get('/api/services', requireSession, (req, res) => withSandbox(req, res, asy
   return {
     // Почту показываем, только если её вообще можно подключить (корпоративный адрес)
     mail: mail?.status === 200 && ['ok', 'none'].includes(mail.data?.mail) ? { state: mail.data.mail, email: mail.data.email } : null,
-    services: list
+    services: list,
+    // Навык «Сайты»: включает только администратор, поэтому человеку — строка без кнопок, и только если навык у него есть
+    sites: sitesAccess.grantsOf(req.session.uid).map(g => ({ id: g.site, until: g.until }))
   };
 }));
 
@@ -306,6 +310,7 @@ app.post('/api/services/mail', requireSession, json, async (req, res) => {
     if (r.status !== 200) return res.status(r.status === 401 ? 401 : 400).json({ error: r.data?.error || 'Не получилось подключить почту' });
     const ep = await containers.endpoint(req.session.uid);
     if (ep) await services.refreshTaskmanager(ep);
+    servicesNote.touch(req.session.uid);
     res.json({ state: 'ok' });
   } catch (e) {
     console.error('[mail]', e.message);
@@ -318,6 +323,7 @@ app.delete('/api/services/mail', requireSession, async (req, res) => {
     await taskmanager('/auth/mail', { method: 'DELETE', token: req.session.tm });
     const ep = await containers.endpoint(req.session.uid);
     if (ep) await services.refreshTaskmanager(ep);
+    servicesNote.touch(req.session.uid);
     res.json({ state: 'none' });
   } catch (e) {
     res.status(502).json({ error: 'Task Manager сейчас недоступен, попробуйте позже' });
@@ -421,3 +427,4 @@ startLlmProxy();
 containers.startReaper();
 require('./memwatch').startMemwatch();
 require('./sitesSync').start();
+servicesNote.start();

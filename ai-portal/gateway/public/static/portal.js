@@ -1474,6 +1474,13 @@ function renderServices() {
         }));
     }
   }
+  // Навык «Сайты» включает администратор — здесь его видно, но подключить или отключить нельзя
+  const sites = sv.data.sites || [];
+  if (sites.length) {
+    const term = (s) => s.until ? `${s.id} (до ${new Date(s.until).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })})` : s.id;
+    const on = badge('Включено', 'ok'); on.title = 'Включает и выключает администратор';
+    own.append(tile({ name: 'Правка сайтов', about: sites.map(term).join(', '), mark: 'service-mark m0' }, on));
+  }
   nodes.push(own);
 
   nodes.push(el('div', { className: 'services-section', textContent: 'Другие сервисы' }));
