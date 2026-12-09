@@ -1,4 +1,4 @@
-// Экран «NooAI»: простой чат поверх OpenCode. Ни моделей, ни терминала, ни настроек — человек пишет задачу
+// Экран «Noos AI»: простой чат поверх OpenCode. Ни моделей, ни терминала, ни настроек — человек пишет задачу
 // обычными словами, видит ответ, шаги работы простым языком, экран облачного браузера и свои файлы.
 import { renderMarkdown } from './md.js';
 
@@ -115,7 +115,7 @@ async function start(own = !guest()) {
   const r = await fetch(own ? '/api/start' : `${sharedBase()}/start`, { method: 'POST', headers: { 'X-Portal-Wake': 'user' } });
   if (r.status === 401) { toLogin(); throw new Error('Нужно войти'); }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || 'Не получилось запустить NooAI.');
+  if (!r.ok) throw new Error(data.error || 'Не получилось запустить Noos AI.');
 }
 
 // ─── Присутствие человека ───────────────────────────────────────────────────
@@ -153,11 +153,11 @@ function wake() {
 function onAsleep() {
   if (Date.now() - lastAction < ACTION_MS) return wake();
   // Уснуло рабочее место автора чужого разговора — возвращаемся к копии; оно проснётся, когда человек снова напишет
-  if (guest()) { dropLive(); return Promise.reject(new Error('NooAI спит')); }
+  if (guest()) { dropLive(); return Promise.reject(new Error('Noos AI спит')); }
   state.asleep = true;
   events?.close();
   disconnectScreen();
-  return Promise.reject(new Error('NooAI спит'));
+  return Promise.reject(new Error('Noos AI спит'));
 }
 
 // own — запрос к своему рабочему месту, даже когда открыт чужой разговор (список своих разговоров)
@@ -170,7 +170,7 @@ async function oc(path, { method = 'GET', body, raw, full, own } = {}, retried =
   if (r.status === 401) { toLogin(); throw new Error('Нужно войти'); }
   if (r.status === 409 && !retried) {
     // Своё рабочее место уснуло, пока человек работал в чужом: будим его только по действию человека
-    if (own && guest()) { if (Date.now() - lastAction >= ACTION_MS) throw new Error('NooAI спит'); await start(true); }
+    if (own && guest()) { if (Date.now() - lastAction >= ACTION_MS) throw new Error('Noos AI спит'); await start(true); }
     else await onAsleep();
     return oc(path, { method, body, raw, full, own }, true);
   }
@@ -524,7 +524,7 @@ function buildFeed() {
   if (state.busy) {
     nodes.push(el('div', { className: 'working', attrs: { role: 'status' } },
       el('span', { className: 'typing', html: '<i></i><i></i><i></i>' }),
-      el('span', { textContent: state.status || 'NooAI думает…' })));
+      el('span', { textContent: state.status || 'Noos AI думает…' })));
   }
   return nodes;
 }
@@ -539,7 +539,7 @@ function askCard(ask) {
     } catch { toast('Не получилось. Попробуйте ещё раз.'); }
   };
   return el('div', { className: 'ask' },
-    el('p', { textContent: `NooAI просит разрешения ${what}. Разрешить?` }),
+    el('p', { textContent: `Noos AI просит разрешения ${what}. Разрешить?` }),
     el('div', { className: 'ask-actions' },
       el('button', { className: 'btn-primary', type: 'button', textContent: 'Да', on: { click: () => reply('once') } }),
       el('button', { className: 'btn-secondary', type: 'button', textContent: 'Нет', on: { click: () => reply('reject') } })));
@@ -558,7 +558,7 @@ function welcome() {
   return el('div', { className: 'welcome' },
     el('div', { className: 'welcome-mark', html: icon('sparkles', 28) }),
     el('h1', { textContent: first ? `Здравствуйте, ${first}!` : 'Здравствуйте!' }),
-    el('p', { textContent: 'Напишите, что нужно сделать. NooAI работает с вашими задачами и почтой, ищет в интернете, заходит на сайты, готовит документы и таблицы.' }),
+    el('p', { textContent: 'Напишите, что нужно сделать. Noos AI работает с вашими задачами и почтой, ищет в интернете, заходит на сайты, готовит документы и таблицы.' }),
     el('div', { className: 'suggestions' }, ...SUGGESTIONS.map(text => el('button', {
       className: 'suggestion', type: 'button', textContent: text,
       on: { click: () => {
@@ -711,7 +711,7 @@ async function send(text) {
   state.pendingUser = { text: full, count: state.messages.filter(m => m.type === 'user').length };
   state.attachments = []; renderAttachments();
   $('input').value = ''; autosize();
-  setBusy(true, 'NooAI думает…');
+  setBusy(true, 'Noos AI думает…');
   render(true);
   try {
     const model = modelByKey(state.model);
@@ -795,17 +795,17 @@ function handleEvent(ev) {
 
   switch (type) {
     case 'session.execution.started':
-      setBusy(true, 'NooAI думает…'); render(); break;
+      setBusy(true, 'Noos AI думает…'); render(); break;
     case 'session.step.started':
       state.live = { msgId: d.assistantMessageID, texts: new Map() };
-      setBusy(true, 'NooAI думает…'); render(); break;
+      setBusy(true, 'Noos AI думает…'); render(); break;
     case 'session.text.started':
       state.live.texts.set(d.ordinal, { text: '', ended: false }); break;
     case 'session.text.delta': {
       const cur = state.live.texts.get(d.ordinal) || { text: '', ended: false };
       cur.text += d.delta || '';
       state.live.texts.set(d.ordinal, cur);
-      state.status = 'NooAI пишет…';
+      state.status = 'Noos AI пишет…';
       render(); break;
     }
     case 'session.text.ended':
@@ -830,7 +830,7 @@ function handleEvent(ev) {
       state.live = { msgId: null, texts: new Map() };
       state.asks = [];
       // Переписка закрыта развёрнутой панелью — говорим, что там появился ответ
-      if (chatHidden()) { state.panel.unread = true; toast('NooAI закончил. Ответ — в переписке.'); }
+      if (chatHidden()) { state.panel.unread = true; toast('Noos AI закончил. Ответ — в переписке.'); }
       loadMessages().then(() => render(), () => render());
       refreshSessionsSoon();
       if (state.panel.open && state.panel.tab === 'files') loadFiles();
@@ -838,7 +838,7 @@ function handleEvent(ev) {
     case 'permission.asked':
       if (!state.asks.some(a => a.id === d.id)) {
         state.asks.push(d);
-        if (chatHidden()) toast('NooAI ждёт вашего ответа в переписке.');
+        if (chatHidden()) toast('Noos AI ждёт вашего ответа в переписке.');
       }
       render(true); break;
     case 'permission.replied':
@@ -945,7 +945,7 @@ function renderCopyFiles() {
   if (!files) return $('file-list').replaceChildren(el('div', { className: 'working' }, el('span', { className: 'spinner' }), el('span', { textContent: 'Смотрим файлы…' })));
   if (!files.length) {
     return $('file-list').replaceChildren(el('div', { className: 'files-empty', textContent:
-      'В этом разговоре нет файлов. Сюда попадает то, что автор приложил к сообщениям, и то, что NooAI для него подготовил.' }));
+      'В этом разговоре нет файлов. Сюда попадает то, что автор приложил к сообщениям, и то, что Noos AI для него подготовил.' }));
   }
   $('file-list').replaceChildren(...[...files].sort((a, b) => base(a.path).localeCompare(base(b.path), 'ru')).map(f => el('div', { className: 'file-row', html: icon('file', 18) },
     ...(f.big
@@ -976,7 +976,7 @@ async function loadFiles() {
     if (!entries.length) {
       box.replaceChildren(el('div', { className: 'files-empty', textContent: dir
         ? 'В этой папке пока пусто.'
-        : 'Здесь пока пусто. Сюда попадают ваши документы и то, что подготовил NooAI.' }));
+        : 'Здесь пока пусто. Сюда попадают ваши документы и то, что подготовил Noos AI.' }));
       return;
     }
     box.replaceChildren(...entries.map(e => e.dir
@@ -1102,7 +1102,7 @@ function renderShareBar() {
   const session = !state.shared && state.sessions.find(s => s.id === state.currentId);
   const share = session && shareOf(session.id);
   if (state.shared) {
-    const note = guest() ? ' · вы пишете в нём вместе. NooAI, экран и файлы здесь — автора'
+    const note = guest() ? ' · вы пишете в нём вместе. Noos AI, экран и файлы здесь — автора'
       : state.shared.canWrite ? ' · вы можете писать в этом разговоре'
         : state.shared.updatedAt ? ` · обновлён ${when(state.shared.updatedAt)} · только чтение` : '';
     const files = guest() ? 0 : (state.shared.files || []).length; // вживую файлы и так в панели — все, что есть у автора
@@ -1351,11 +1351,11 @@ function renderShare() {
   const existing = shareOf(session.id);
   $('share-body').replaceChildren(...[
     el('p', { className: 'modal-description', textContent:
-      `Кому показать разговор «${titleOf(session)}»? Эти люди увидят его у себя в разделе «Поделились со мной» и смогут читать. Всё, что вы напишете в нём дальше, они тоже увидят. Вместе с перепиской они получат файлы этого разговора: то, что вы приложили к сообщениям, и то, что в нём названо, — например, документы, которые подготовил NooAI. Остальные ваши файлы им не видны.` }),
+      `Кому показать разговор «${titleOf(session)}»? Эти люди увидят его у себя в разделе «Поделились со мной» и смогут читать. Всё, что вы напишете в нём дальше, они тоже увидят. Вместе с перепиской они получат файлы этого разговора: то, что вы приложили к сообщениям, и то, что в нём названо, — например, документы, которые подготовил Noos AI. Остальные ваши файлы им не видны.` }),
     existing?.files?.length ? el('p', { className: 'field-hint share-files-hint', textContent:
       `Сейчас с разговором передаются файлы: ${existing.files.map(f => `«${base(f.path)}»`).join(', ')}.` }) : null,
     el('p', { className: 'field-hint share-write-hint', textContent:
-      'Тот, у кого отмечено «может писать», продолжает разговор вместе с вами. NooAI при этом работает от вашего имени — с вашими задачами, почтой и файлами, — а человек видит ваш «Экран NooAI» и ваши «Файлы». Отмечайте только тех, кому доверяете.' }),
+      'Тот, у кого отмечено «может писать», продолжает разговор вместе с вами. Noos AI при этом работает от вашего имени — с вашими задачами, почтой и файлами, — а человек видит ваш «Экран Noos AI» и ваши «Файлы». Отмечайте только тех, кому доверяете.' }),
     sh.error ? el('div', { className: 'error', textContent: sh.error, attrs: { role: 'alert' } }) : null,
     el('input', { id: 'share-search', className: 'people-search', type: 'search', value: sh.query, disabled: sh.busy, autocomplete: 'off',
       placeholder: 'Найти по имени или почте', attrs: { 'aria-label': 'Найти человека по имени или почте' },
@@ -1379,7 +1379,7 @@ function renderShare() {
 const svc = (path, options) => api(`/api/services${path}`, options);
 
 const sv = { data: null, form: null, error: '', busy: null };
-let signin = null; // идёт вход в сервис на «Экране NooAI»
+let signin = null; // идёт вход в сервис на «Экране Noos AI»
 
 async function loadServices() {
   try { sv.data = await svc(''); sv.error = sv.error || ''; }
@@ -1466,7 +1466,7 @@ function renderServices() {
     if (sv.form === 'mail' && mail.state !== 'ok') {
       own.append(serviceForm(
         [field('mail-password', `Пароль от почты ${mail.email}`, { type: 'password', autocomplete: 'off', required: true },
-          'Пароль хранится на сервере в зашифрованном виде и нужен, чтобы NooAI читал и отправлял письма от вашего имени.')],
+          'Пароль хранится на сервере в зашифрованном виде и нужен, чтобы Noos AI читал и отправлял письма от вашего имени.')],
         'Подключить почту',
         async (form) => {
           await svc('/mail', { method: 'POST', body: { password: form.querySelector('#mail-password').value } });
@@ -1483,7 +1483,7 @@ function renderServices() {
     nodes.push(serviceForm([
       field('custom-name', 'Название', { type: 'text', required: true, maxLength: 40, placeholder: 'Например, CRM' }),
       field('custom-url', 'Адрес сервиса', { type: 'url', required: true, placeholder: 'https://…' }, 'Адрес для подключения помощников (MCP). Его даёт сам сервис или ваш администратор.'),
-      field('custom-key', 'Ключ доступа (если есть)', { type: 'password', autocomplete: 'off' }, 'Если ключа нет, NooAI попросит войти в сервис на «Экране NooAI».')
+      field('custom-key', 'Ключ доступа (если есть)', { type: 'password', autocomplete: 'off' }, 'Если ключа нет, Noos AI попросит войти в сервис на «Экране Noos AI».')
     ], 'Добавить', async (form) => {
       const name = form.querySelector('#custom-name').value.trim();
       const r = await svc('/custom', { method: 'POST', body: { name, url: form.querySelector('#custom-url').value.trim(), key: form.querySelector('#custom-key').value } });
@@ -1514,7 +1514,7 @@ async function connectService(s) {
 }
 
 async function disconnectService(s) {
-  if (!confirm(`Отключить «${s.name}»? NooAI больше не сможет им пользоваться, пока вы не подключите снова.`)) return;
+  if (!confirm(`Отключить «${s.name}»? Noos AI больше не сможет им пользоваться, пока вы не подключите снова.`)) return;
   sv.busy = s.id; sv.error = ''; renderServices();
   try { await svc(`/${s.id}/disconnect`, { method: 'POST' }); toast(`«${s.name}» отключён`); }
   catch (e) { sv.error = `${s.name}: ${e.message}`; }
@@ -1523,7 +1523,7 @@ async function disconnectService(s) {
 }
 
 async function disconnectMail() {
-  if (!confirm('Отключить рабочую почту? NooAI больше не сможет читать и отправлять письма.')) return;
+  if (!confirm('Отключить рабочую почту? Noos AI больше не сможет читать и отправлять письма.')) return;
   try { await svc('/mail', { method: 'DELETE' }); toast('Почта отключена'); }
   catch (e) { sv.error = e.message; }
   await loadServices();
@@ -1623,7 +1623,7 @@ function renderBack() {
   const btn = $('panel-back');
   if (btn.dataset.news === news) return;
   btn.dataset.news = news;
-  btn.innerHTML = `${icon('back', 14)}${news === 'ask' ? 'NooAI ждёт ответа' : news === 'done' ? 'NooAI ответил' : 'К переписке'}`;
+  btn.innerHTML = `${icon('back', 14)}${news === 'ask' ? 'Noos AI ждёт ответа' : news === 'done' ? 'Noos AI ответил' : 'К переписке'}`;
 }
 
 // Показать панель так, как записано в state.panel. Выбранная ширина не меняется — в тесном окне её только поджимаем
@@ -1753,7 +1753,7 @@ function toggleSidebar() { const open = $('sidebar').classList.toggle('open'); $
 function initStatic() {
   $('logo-mark').innerHTML = icon('sparkles', 20);
   $('menu-btn').innerHTML = icon('menu', 20);
-  $('toggle-screen').innerHTML = `${icon('screen', 16)}<span>Экран NooAI</span>`;
+  $('toggle-screen').innerHTML = `${icon('screen', 16)}<span>Экран Noos AI</span>`;
   $('toggle-files').innerHTML = `${icon('folder', 16)}<span>Файлы</span>`;
   $('logout-btn').innerHTML = `${icon('logout', 16)}<span>Выйти</span>`;
   $('new-chat').innerHTML = `${icon('plus', 16)}Новый разговор`;

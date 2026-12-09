@@ -81,7 +81,7 @@ proxy.on('error', (err, req, res) => {
   console.error('[proxy]', req.url, err.message);
   if (res && typeof res.writeHead === 'function' && !res.headersSent) {
     res.writeHead(502, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'NooAI сейчас недоступен' }));
+    res.end(JSON.stringify({ error: 'Noos AI сейчас недоступен' }));
   } else if (res && typeof res.destroy === 'function') {
     res.destroy();
   }
@@ -210,12 +210,12 @@ app.post('/api/start', requireSession, async (req, res) => {
     const user = me.data?.id ? me.data : { id: req.session.uid, name: req.session.name, email: req.session.email };
     const result = await containers.ensureRunning(user);
     if (result.state === 'busy') {
-      return res.status(503).json({ state: 'busy', error: 'Сейчас NooAI занят другими сотрудниками, и свободных мест нет. Попробуйте через несколько минут.' });
+      return res.status(503).json({ state: 'busy', error: 'Сейчас Noos AI занят другими сотрудниками, и свободных мест нет. Попробуйте через несколько минут.' });
     }
     res.json({ state: 'ready' });
   } catch (e) {
     console.error('[start]', req.session.uid, e);
-    res.status(500).json({ error: 'Не получилось запустить NooAI. Попробуйте ещё раз через минуту.' });
+    res.status(500).json({ error: 'Не получилось запустить Noos AI. Попробуйте ещё раз через минуту.' });
   }
 });
 
@@ -261,7 +261,7 @@ async function upload(ep, req, res) {
 app.post('/api/files/upload', requireSession, async (req, res) => {
   try {
     const ep = await containers.endpoint(req.session.uid);
-    if (!ep) return res.status(409).json({ state: 'asleep', error: 'NooAI спит' });
+    if (!ep) return res.status(409).json({ state: 'asleep', error: 'Noos AI спит' });
     containers.touch(req.session.uid);
     await upload(ep, req, res);
   } catch (e) {
@@ -274,7 +274,7 @@ app.post('/api/files/upload', requireSession, async (req, res) => {
 async function withSandbox(req, res, fn) {
   try {
     const ep = await containers.endpoint(req.session.uid);
-    if (!ep) return res.status(409).json({ state: 'asleep', error: 'NooAI спит' });
+    if (!ep) return res.status(409).json({ state: 'asleep', error: 'Noos AI спит' });
     containers.touch(req.session.uid);
     res.json(await fn(ep));
   } catch (e) {
@@ -360,14 +360,14 @@ app.use('/api/oc', requireSession, async (req, res) => {
   }
   try {
     const ep = await containers.endpoint(req.session.uid);
-    if (!ep) return res.status(409).json({ state: 'asleep', error: 'NooAI спит' });
+    if (!ep) return res.status(409).json({ state: 'asleep', error: 'Noos AI спит' });
     containers.touch(req.session.uid);
     req.url = `/api${req.url}`;
     req.aipAuth = basic(ep);
     proxy.web(req, res, { target: `http://${ep.ip}:4096` });
   } catch (e) {
     console.error('[oc]', e.message);
-    res.status(502).json({ error: 'NooAI сейчас недоступен' });
+    res.status(502).json({ error: 'Noos AI сейчас недоступен' });
   }
 });
 

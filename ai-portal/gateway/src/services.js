@@ -1,7 +1,7 @@
 // «Сервисы»: что подключено помощнику и подключение новых в один клик.
 // Сервис — это MCP-сервер в настройках OpenCode человека (~/.config/opencode/opencode.json). Вход в сервис
 // (OAuth) OpenCode ведёт сам: выдаёт адрес страницы входа, мы открываем её в облачном браузере человека,
-// он входит на «Экране NooAI», а обратный адрес (127.0.0.1 внутри среды) ловит сам OpenCode.
+// он входит на «Экране Noos AI», а обратный адрес (127.0.0.1 внутри среды) ловит сам OpenCode.
 const config = require('./config');
 const containers = require('./containers');
 
@@ -56,7 +56,7 @@ async function readJson(userId, file) {
   try {
     return JSON.parse(stdout);
   } catch {
-    throw new ServiceError('Настройки NooAI повреждены. Напишите ему: «исправь файл настроек opencode.json».', 500);
+    throw new ServiceError('Настройки Noos AI повреждены. Напишите ему: «исправь файл настроек opencode.json».', 500);
   }
 }
 
@@ -129,7 +129,7 @@ async function beginSignin(userId, ep, entry) {
   }
   const opened = await containers.exec(userId, ['curl', '-s', '-m', '10', '-X', 'PUT',
     `http://127.0.0.1:9222/json/new?${encodeURIComponent(attempt.data.url)}`]);
-  if (opened.code !== 0) throw new ServiceError('Не получилось открыть страницу входа на экране NooAI.', 500);
+  if (opened.code !== 0) throw new ServiceError('Не получилось открыть страницу входа на экране Noos AI.', 500);
   return { state: 'signin', attemptID: attempt.data.attemptID, integrationID };
 }
 

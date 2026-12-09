@@ -31,7 +31,7 @@ module.exports = function shareRoutes(app, { requireSession, json, containers, p
   app.put('/api/shares/session/:sessionId', requireSession, json, async (req, res) => {
     try {
       const ep = await containers.endpoint(req.session.uid);
-      if (!ep) return res.status(409).json({ state: 'asleep', error: 'NooAI спит' });
+      if (!ep) return res.status(409).json({ state: 'asleep', error: 'Noos AI спит' });
       containers.touch(req.session.uid);
       res.json({ share: await shares.share(me(req), ep, req.params.sessionId, req.body?.recipients, req.body?.writers, await people.list()) });
     } catch (e) { shareFail(res, e, 'share'); }
