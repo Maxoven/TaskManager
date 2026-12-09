@@ -9,7 +9,7 @@ const { notePrompt } = require('./sitesMcp');
 
 const ID = '[A-Za-z0-9_-]+';
 const MAX_PROMPT = 20 * 1024; // как у остальных запросов страницы к шлюзу
-const BUSY = 'Сейчас помощником пользуются другие сотрудники, и свободных мест нет. Попробуйте через несколько минут.';
+const BUSY = 'Сейчас NooAI занят другими сотрудниками, и свободных мест нет. Попробуйте через несколько минут.';
 
 // Имя и адрес почты гостя в начале его сообщения: «[[от: Имя | адрес]]». По имени страница подписывает автора, а помощник
 // понимает, кто к нему обращается, и относит «я», «мой», «моя почта» к этому человеку, а не к владельцу рабочего места.
@@ -23,7 +23,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
   const fail = (res, e, where) => {
     if (e instanceof shares.ShareError) return res.status(e.status).json({ error: e.message });
     console.error('[guest]', where, e.message);
-    if (!res.headersSent) res.status(502).json({ error: 'Помощник сейчас недоступен' });
+    if (!res.headersSent) res.status(502).json({ error: 'NooAI сейчас недоступен' });
   };
   const uid = (req) => Number(req.session.uid);
 
@@ -31,7 +31,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
   async function enter(req, res) {
     const meta = shares.writable(req.params.id, uid(req));
     const ep = await containers.endpoint(meta.ownerId);
-    if (!ep) { res.status(409).json({ state: 'asleep', error: 'Помощник спит' }); return null; }
+    if (!ep) { res.status(409).json({ state: 'asleep', error: 'NooAI спит' }); return null; }
     containers.touch(meta.ownerId);
     return { meta, ep };
   }
@@ -53,7 +53,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
     try {
       const meta = shares.writable(req.params.id, uid(req));
       if (!(await containers.endpoint(meta.ownerId))) {
-        if (req.get('X-Portal-Wake') !== 'user') return res.status(409).json({ state: 'asleep', error: 'Помощник спит' });
+        if (req.get('X-Portal-Wake') !== 'user') return res.status(409).json({ state: 'asleep', error: 'NooAI спит' });
         const owner = (await people.list()).find(p => p.id === meta.ownerId);
         if (!owner) throw new shares.ShareError('Автора разговора больше нет в портале.', 404);
         const result = await containers.ensureRunning(owner);
@@ -62,7 +62,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
       containers.touch(meta.ownerId);
       res.json({ state: 'ready' });
     } catch (e) {
-      if (!(e instanceof shares.ShareError)) { console.error('[guest] start', e); return res.status(500).json({ error: 'Не получилось подготовить помощника. Попробуйте ещё раз через минуту.' }); }
+      if (!(e instanceof shares.ShareError)) { console.error('[guest] start', e); return res.status(500).json({ error: 'Не получилось запустить NooAI. Попробуйте ещё раз через минуту.' }); }
       fail(res, e, 'start');
     }
   });
@@ -96,7 +96,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
     if (!shares.hasWriters(uid(req), req.params.sid)) return next();
     try {
       const ep = await containers.endpoint(req.session.uid);
-      if (!ep) return res.status(409).json({ state: 'asleep', error: 'Помощник спит' });
+      if (!ep) return res.status(409).json({ state: 'asleep', error: 'NooAI спит' });
       containers.touch(req.session.uid);
       const chunks = []; let size = 0;
       for await (const c of req) { size += c.length; if (size > 1024 * 1024) return res.status(413).json({ error: 'Сообщение слишком длинное' }); chunks.push(c); }
@@ -114,7 +114,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
       res.status(r.status).type(r.headers.get('content-type') || 'application/json').send(Buffer.from(await r.arrayBuffer()));
     } catch (e) {
       console.error('[oc] prompt', e.message);
-      if (!res.headersSent) res.status(502).json({ error: 'Помощник сейчас недоступен' });
+      if (!res.headersSent) res.status(502).json({ error: 'NooAI сейчас недоступен' });
     }
   });
 
@@ -160,9 +160,9 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
     // Владелец забрал право писать — поток закрываем сразу, не дожидаясь, пока страница переподключится
     const unwatch = shares.watchWriter(meta.id, uid(req), () => { upstream.destroy(); res.end(); });
     res.on('close', () => { unwatch(); upstream.destroy(); });
-    upstream.on('error', () => { if (!res.headersSent) res.status(502).json({ error: 'Помощник сейчас недоступен' }); else res.end(); });
+    upstream.on('error', () => { if (!res.headersSent) res.status(502).json({ error: 'NooAI сейчас недоступен' }); else res.end(); });
     upstream.on('response', (up) => {
-      if (up.statusCode !== 200) { up.resume(); return res.status(502).json({ error: 'Помощник сейчас недоступен' }); }
+      if (up.statusCode !== 200) { up.resume(); return res.status(502).json({ error: 'NooAI сейчас недоступен' }); }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
       const decoder = new TextDecoder();
       let tail = '';

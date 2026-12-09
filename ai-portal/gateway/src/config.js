@@ -25,7 +25,14 @@ module.exports = {
     port: num(process.env.LLM_PORT, 3210),
     providers: {
       deepseek: { base: 'https://api.deepseek.com', key: process.env.DEEPSEEK_API_KEY, models: ['deepseek-flash'] },
-      zai: { base: 'https://api.z.ai/api/paas/v4', key: process.env.ZAI_API_KEY, models: ['glm-5.3'] },
+      // Z.ai: подписка GLM Coding Plan работает только через свой адрес (…/api/coding/…) и со своим ключом
+      // (кабинет Z.ai → API Keys → Personal Coding Plan); обычный ключ и обычный адрес списывают с баланса.
+      // Ключ подписки нельзя проверять своим запросом (curl, скрипт) — по правилам Z.ai он только для OpenCode и других названных у них программ.
+      // aliases: прежнее имя модели — так её называют разговоры и рабочие места, начатые до замены.
+      zai: {
+        base: process.env.ZAI_BASE || 'https://api.z.ai/api/coding/paas/v4', key: process.env.ZAI_API_KEY,
+        models: ['glm-5.4'], aliases: { 'glm-5.3': 'glm-5.4' }
+      },
       // GigaChat (Сбер): ключ авторизации из личного кабинета; формат переводит gigachat.js
       giga: {
         adapter: 'gigachat', base: 'https://api.giga.chat/v1', oauth: 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth',

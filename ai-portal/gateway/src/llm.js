@@ -118,6 +118,7 @@ async function handle(req, res) {
   } catch (e) {
     return send(res, e.status || 400, e.status ? e.message : 'Некорректный JSON');
   }
+  if (provider.aliases?.[body.model]) body.model = provider.aliases[body.model];
   if (!provider.models.includes(body.model)) {
     return send(res, 403, `Модель ${body.model} недоступна. Разрешены: ${provider.models.join(', ')}`);
   }

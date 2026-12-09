@@ -28,7 +28,7 @@ keep openbox openbox
 keep vnc x11vnc -display :99 -forever -shared -nopw -localhost -rfbport 5900 -quiet -noxdamage
 keep novnc websockify --web /usr/share/novnc 6080 127.0.0.1:5900
 
-# Браузер — общий для человека (смотрит на «Экране помощника») и агента (подключается по CDP на 9222).
+# Браузер — общий для человека (смотрит на «Экране NooAI») и агента (подключается по CDP на 9222).
 # --no-sandbox: вся среда уже в песочнице gVisor, а своя песочница Chromium в ней не запускается.
 # --test-type убирает плашку про --no-sandbox; остальное — чтобы после сна не спрашивал «Восстановить страницы?»
 clean_exit() {
