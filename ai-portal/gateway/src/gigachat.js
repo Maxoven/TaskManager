@@ -173,7 +173,7 @@ function toGiga(body) {
 
 // ---------- Картинки ----------
 const DRAW = 'text2image';
-const DRAW_HINT = 'Ты умеешь рисовать картинки. Если человек просит нарисовать, сгенерировать или придумать изображение (картинку, иллюстрацию, логотип, открытку) — вызови встроенную функцию text2image, не пиши код и не ищи картинку в интернете. Готовая картинка сама сохранится в папку «Мои файлы/Картинки» и покажется человеку в ответе — ссылку на неё не выдумывай.';
+const DRAW_HINT = 'Ты умеешь рисовать картинки. Если человек просит нарисовать, сгенерировать или придумать изображение (картинку, иллюстрацию, логотип, открытку) — вызови встроенную функцию text2image, не пиши код и не ищи картинку в интернете. Готовая картинка сама сохранится в папку «Мои файлы/Картинки» и покажется человеку в ответе — ссылку на неё не выдумывай. Функцию text2image вызывай один раз за ответ: вторая картинка в том же ответе не получится. Если просят несколько картинок — нарисуй первую и предложи нарисовать следующую.';
 const IMAGE_FAILED = '\n\n(Картинка нарисована, но сохранить её не получилось. Попросите нарисовать ещё раз.)\n\n';
 
 async function downloadImage(provider, fileId, signal) {
@@ -208,6 +208,8 @@ function imageFilter(replace) {
 // ---------- GigaChat → OpenAI ----------
 const FINISH = { function_call: 'tool_calls', stop: 'stop', length: 'length', blacklist: 'content_filter', error: 'stop' };
 const BLACKLIST_TEXT = 'На этот запрос GigaChat не отвечает: тема попала под его ограничения. Выберите другую модель в поле ввода.';
+// Сбер рисует сам, внутри одного ответа, и вторую картинку в том же ответе обычно не дорисовывает: ответ кончается ошибкой без текста
+const DRAW_FAILED_TEXT = 'Нарисовать не получилось: у GigaChat случился сбой при рисовании. Попросите ещё раз — по одной картинке за просьбу.';
 const BAD_ARGS_TEXT = 'Не получилось составить действие — попробуйте ещё раз или выберите другую модель.';
 
 function toolCalls(msg, names) {
@@ -285,7 +287,7 @@ async function handle({ provider, body, res, signal, onChunk, onDone, saveImage 
 
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
     const emit = (delta, finish, extra) => res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: body.model, choices: [{ index: 0, delta, finish_reason: finish || null }], ...extra })}\n\n`);
-    let usage = null; let finished = false; let sawText = false; let sawCall = false; let first = true; let buf = '';
+    let usage = null; let finished = false; let sawText = false; let sawCall = false; let drawing = false; let first = true; let buf = '';
     const onEvent = async (line) => {
       if (!line.startsWith('data:')) return;
       const raw = line.slice(5).trim(); if (!raw || raw === '[DONE]') return;
@@ -293,7 +295,7 @@ async function handle({ provider, body, res, signal, onChunk, onDone, saveImage 
       if (j.usage) usage = j.usage;
       const c = j.choices?.[0]; if (!c) return;
       const d = c.delta || {}; const delta = {};
-      if (d.role === 'function_in_progress') return; // «осталось 00:19», пока рисуется картинка
+      if (d.role === 'function_in_progress') { drawing = true; return; } // «осталось 00:19», пока рисуется картинка
       if (first) { delta.role = 'assistant'; first = false; }
       let text = d.content ? await images.push(d.content) : '';
       if (c.finish_reason) text += images.flush();
@@ -301,7 +303,7 @@ async function handle({ provider, body, res, signal, onChunk, onDone, saveImage 
       const calls = toolCalls(d, names);
       if (calls) { delta.tool_calls = calls; sawCall = true; }
       if (c.finish_reason === 'blacklist' && !sawText) delta.content = BLACKLIST_TEXT;
-      if (c.finish_reason === 'error' && !sawText && !sawCall) delta.content = BAD_ARGS_TEXT;
+      if (c.finish_reason === 'error' && !sawText && !sawCall) delta.content = drawing ? DRAW_FAILED_TEXT : BAD_ARGS_TEXT;
       const finish = c.finish_reason ? (sawCall ? 'tool_calls' : FINISH[c.finish_reason] || 'stop') : null;
       if (Object.keys(delta).length || finish) emit(delta, finish);
       if (finish) finished = true;
