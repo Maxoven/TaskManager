@@ -153,7 +153,12 @@ function toGiga(body) {
   }
   // Рисование включаем только основному помощнику (у него есть инструменты) — не заголовкам и пересказам
   const canDraw = tools.length > 0 && body.tool_choice !== 'none' && !tools.some(t => t.function.name === DRAW);
-  if (canDraw) system.push(DRAW_HINT);
+  if (canDraw) {
+    system.push(DRAW_HINT);
+    // напоминание рядом с самой просьбой: в длинной инструкции модель его не замечает
+    const last = messages.at(-1);
+    if (last?.role === 'user') last.content += '\n\n(Если нужно рисовать: за этот ответ — одна картинка, один вызов text2image.)';
+  }
   if (system.length) messages.unshift({ role: 'system', content: system.join('\n\n') });
 
   const out = { model: body.model, messages, stream: !!body.stream };
