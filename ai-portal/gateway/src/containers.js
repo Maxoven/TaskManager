@@ -109,6 +109,20 @@ async function waitReady(ep, ms = 90000) {
   throw new Error('Среда не запустилась за отведённое время');
 }
 
+// Помощник в среде сейчас ничего не делает (ни один разговор не в работе). Не смогли узнать — считаем, что занят.
+async function idleNow(ep) {
+  if (!ep) return false;
+  try {
+    const r = await fetch(`http://${ep.ip}:4096/api/session/active`, {
+      headers: { Authorization: 'Basic ' + Buffer.from(`opencode:${ep.password}`).toString('base64') }, signal: AbortSignal.timeout(4000)
+    });
+    if (!r.ok) return false;
+    const body = await r.json();
+    const active = body && typeof body === 'object' && 'data' in body ? body.data : body;
+    return !!active && typeof active === 'object' && Object.keys(active).length === 0;
+  } catch { return false; }
+}
+
 // → { state: 'running', endpoint } | { state: 'busy', active }
 async function ensureRunning(user) {
   const id = Number(user.id);
@@ -117,9 +131,18 @@ async function ensureRunning(user) {
     let info = await inspect(id);
     if (info?.State?.Running) {
       const ep = endpointOf(info);
-      cache.set(id, { ...ep, at: Date.now() });
-      touch(id);
-      return { state: 'running', endpoint: ep };
+      // Среда работает на прежнем образе, а человек только что открыл страницу (она уже новая): страница и среда должны
+      // быть одной версии — иначе, например, страница просит модель, которой прежний образ не знает. Если помощник
+      // сейчас ничем не занят, пересоздаём среду на новом образе; занят — оставляем, обновится в следующий раз.
+      if (info.Image !== await imageId() && await idleNow(ep)) {
+        console.log(`[среда] u${id}: образ обновился — перезапускаю на новом`);
+        await stop(id);
+        info = await inspect(id);
+      } else {
+        cache.set(id, { ...ep, at: Date.now() });
+        touch(id);
+        return { state: 'running', endpoint: ep };
+      }
     }
     const running = await listRunning();
     if (running.length >= S.maxActive) return { state: 'busy', active: running.length, max: S.maxActive };

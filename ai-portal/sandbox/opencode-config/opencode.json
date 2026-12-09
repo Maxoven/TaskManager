@@ -12,7 +12,10 @@
       },
       "models": {
         "glm-5.4": {
-          "name": "GLM-5.4"
+          "name": "GLM-5.4",
+          "limit": {
+            "context": 1000000
+          }
         }
       }
     },
@@ -27,7 +30,10 @@
       },
       "models": {
         "deepseek-flash": {
-          "name": "DeepSeek V4.1 Flash"
+          "name": "DeepSeek V4.1 Flash",
+          "limit": {
+            "context": 1000000
+          }
         }
       }
     },
@@ -74,32 +80,17 @@
   ],
   "model": "portal-deepseek/deepseek-flash",
   "default_agent": "build",
-  "agents": {
-    "general": {
-      "model": "portal-deepseek/deepseek-flash"
-    },
-    "explore": {
-      "model": "portal-deepseek/deepseek-flash"
-    },
-    "browser": {
-      "description": "Works in the cloud browser the user can watch: opens sites, clicks, fills forms, reads pages, signs in where the user has already logged in. Give it a concrete goal and what to report back.",
-      "mode": "subagent",
-      "model": "portal-deepseek/deepseek-flash"
-    },
-    "verifier": {
-      "description": "Independently checks finished work: runs tests and scripts, reproduces the result, looks for bugs and missed requirements. Read-mostly; reports problems instead of rewriting.",
-      "mode": "subagent",
-      "model": "portal-deepseek/deepseek-flash"
-    }
+  "compaction": {
+    "auto": true,
+    "buffer": 500000
   },
   "instructions": [
-    "/etc/opencode/ultra-code.md",
+    "/etc/opencode/portal.md",
     "/tmp/aiportal-owner.md",
     "/home/user/.config/opencode/portal-connected.md"
   ],
   "experimental": {
-    "todo": true,
-    "subagent_depth": 2
+    "todo": true
   },
   "update": "disable",
   "mcp": {

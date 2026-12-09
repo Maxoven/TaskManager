@@ -1,5 +1,5 @@
 // «Что подключено сейчас» — страница инструкции помощника, которую шлюз пишет сам.
-// Постоянная инструкция (ultra-code.md) рассказывает, как пользоваться инструментами, но не знает, что есть у этого человека
+// Постоянная инструкция (portal.md) называет инструменты, но не знает, что есть у этого человека
 // в эту минуту: почту подключают и отключают, навык «Сайты» включает администратор, сервисы человек добавляет сам.
 // Раз в 20 секунд сверяем работающие среды и, если набор подключённого изменился, переписываем страницу
 // ~/.config/opencode/portal-connected.md (она стоит в instructions образа). Новые разговоры видят её сразу,
@@ -27,51 +27,41 @@ function build({ mcp, names = {}, sites = [], mail = null }) {
   const yes = []; const no = [];
 
   if (on('taskmanager')) {
-    yes.push('Task Manager — the `taskmanager` tools: the user\'s teams, projects, tasks, deadlines, inbox and files, under their own account.');
-    if (mail === true) yes.push('Work mail — the tools named `mail_…` among the `taskmanager` tools: search, read, send, reply, attachments.');
-    else if (mail === false) no.push('Work mail. The user connects it themselves: the «Сервисы» button at the top of the page → «Рабочая почта». If that line is not there, their address is not a corporate one — they should ask the administrator (Максим).');
-    else yes.push('Work mail — only if you see tools named `mail_…` among the `taskmanager` tools. If there are none, mail is not connected: the user connects it with the «Сервисы» button.');
+    yes.push('`taskmanager` — Task Manager under the user\'s own account: teams, projects, tasks, inbox, files.');
+    if (mail === true) yes.push('`mail_…` tools inside `taskmanager` — their work mail.');
+    else if (mail === false) no.push('Work mail — the user connects it: «Сервисы» → «Рабочая почта».');
   } else {
-    no.push('Task Manager and work mail are not answering right now. Say so plainly and suggest trying again in a few minutes; do not look for another way in.');
+    no.push('Task Manager and work mail are not answering right now.');
   }
-  if (on('web')) yes.push('Internet — the `web` tools: `web.search` and `web.read`.');
-  else no.push('Internet search (`web` tools) is not answering right now; use the cloud browser instead.');
-  if (on('browser')) yes.push('Cloud browser — the `browser` tools; the user watches it in the «Экран Noos AI» panel.');
+  if (on('web')) yes.push('`web` — internet search and reading pages.');
+  else no.push('Internet search (`web`) is not answering right now.');
+  if (on('browser')) yes.push('`browser` — the cloud browser shown on «Экран Noos AI».');
   else no.push('The cloud browser is not answering right now.');
 
   if (sites.length && on('sites')) {
-    yes.push(`Editing and publishing the team's websites — the \`sites\` tools. Sites this person may edit: ${
-      sites.map(s => s.until ? `${one(s.id)} (until ${when(s.until)} Moscow time)` : one(s.id)).join(', ')}. Start with \`sites.list\`.`);
+    yes.push(`\`sites\` — editing and publishing the team's websites: ${
+      sites.map(s => s.until ? `${one(s.id)} (until ${when(s.until)} Moscow time)` : one(s.id)).join(', ')}.`);
   } else {
-    no.push('Editing websites (vakulenko.club, ecosana.club and other team sites). Only the administrator (Максим) switches it on, person by person; '
-      + 'the user cannot connect it and neither can you. Do not try to change a site through the browser or any other way.');
+    no.push('Editing the team\'s websites — only the administrator (Максим) switches it on.');
   }
 
   for (const s of mcp) {
     if (BUILTIN.has(s.name) || s.status?.status !== 'connected') continue;
     const known = CATALOG_BY_ID.get(s.name);
-    yes.push(known
-      ? `${known.name} — the \`${s.name}\` tools: ${known.about}.`
-      : `«${one(names[s.name]?.name || s.name, 60)}» — the \`${s.name}\` tools; a service the user added themselves.`);
+    yes.push(`\`${s.name}\` — ${known ? `${known.name}: ${known.about}` : `«${one(names[s.name]?.name || s.name, 60)}», added by the user`}.`);
   }
-  no.push('Any other service (a calendar, a CRM, a design tool, a company system…). The user adds it with the «Сервисы» button at the top of the page; '
-    + 'after that its tools appear for you by themselves.');
+  no.push('Other services — the user adds them with the «Сервисы» button.');
 
   return [
     '## What is connected right now',
     '',
-    'The portal rewrites this page by itself whenever something is connected or disconnected. It is the current state: trust it over',
-    'earlier messages in the conversation and over your own guesses. If the user says they have just connected something and it is not',
-    'here yet, look at your tools once more before answering.',
+    'The portal keeps this list current.',
     '',
     'Connected:',
     ...yes.map(l => `- ${l}`),
     '',
     'Not connected:',
     ...no.map(l => `- ${l}`),
-    '',
-    'When a request needs something from «Not connected», do not hunt for workarounds: say in one or two plain sentences that it is',
-    'not connected and how to get it connected.',
     ''
   ].join('\n');
 }

@@ -57,16 +57,13 @@ one_line() { printf '%s' "$1" | tr -d '\r\n`' | cut -c1-200; }
   echo
   echo "Name: $(one_line "${AIPORTAL_USER_NAME:-}")"
   echo "E-mail: $(one_line "${AIPORTAL_USER_EMAIL:-}")"
-  echo
-  echo 'This is the person you work for. In their messages «я», «мой», «моя почта», «моя подпись» mean this name and this address.'
-  echo 'If a value above is empty, ask the person instead of inventing it.'
 } > /tmp/aiportal-owner.md
 
 # Что подключено сейчас — третья страница инструкции; её ведёт шлюз (servicesNote.js). До первой сверки — заглушка.
 CONNECTED="$HOME/.config/opencode/portal-connected.md"
 if [ ! -s "$CONNECTED" ]; then
   mkdir -p "$(dirname "$CONNECTED")"
-  printf '%s\n\n%s\n' '## What is connected right now' 'The list is being prepared. Until it appears, look at the tools you actually have.' > "$CONNECTED"
+  printf '%s\n\n%s\n' '## What is connected right now' 'The list is being prepared.' > "$CONNECTED"
 fi
 
 cd "$HOME/workspace"
