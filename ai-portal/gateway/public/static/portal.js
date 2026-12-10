@@ -79,6 +79,7 @@ const state = {
   // max — развёрнута на всю ширину; width — ширина, выбранная человеком (0 — обычная); unread — помощник закончил, пока переписку не было видно
   panel: { open: false, tab: 'screen', autoOpened: false, max: false, width: 0, unread: false },
   filesDir: '',
+  filesView: 'talk',        // панель «Файлы» в своём разговоре: 'talk' — файлы этого разговора, 'all' — вся рабочая папка
   shares: { mine: [], inbox: [] }, // чем делюсь я и чем поделились со мной
   people: [],               // люди портала — с кем можно поделиться
   // Открыт чужой разговор: { id, title, ownerName, updatedAt, canWrite, sessionId, live }.
@@ -344,6 +345,7 @@ function newChat() {
   state.model = savedModel();
   renderModel();
   resetTurn();
+  if (state.panel.open && state.panel.tab === 'files') loadFiles();
   renderSessions(); render(); closeSidebar();
   $('input').focus();
 }
@@ -354,6 +356,7 @@ async function openSession(id) {
   state.model = (modelOfSession(state.sessions.find(x => x.id === id)) || modelByKey(savedModel())).key;
   renderModel();
   resetTurn();
+  if (state.panel.open && state.panel.tab === 'files') loadFiles();
   renderSessions(); closeSidebar();
   $('feed-inner').replaceChildren(el('div', { className: 'working' }, el('span', { className: 'spinner' }), el('span', { textContent: 'Открываем разговор…' })));
   try {
@@ -1027,11 +1030,41 @@ function renderCopyFiles() {
           el('a', { className: 'btn-small', href: copyHref(f.path), download: base(f.path), html: `${icon('download', 14)}Скачать` })]))));
 }
 
+// Свой разговор, вид «Этот разговор»: рабочая папка у человека одна на все разговоры, поэтому показываем из неё только то,
+// что к разговору относится, — приложенное к сообщениям, записанное помощником и названное в разговоре (шлюз, shares.js)
+async function loadTalkFiles(seq) {
+  const id = state.currentId;
+  const box = $('file-list');
+  const empty = (text) => { box.dataset.shown = ''; box.replaceChildren(el('div', { className: 'files-empty', textContent: text })); };
+  $('crumbs').replaceChildren(el('strong', { textContent: 'Файлы разговора' }));
+  if (!id) return empty('В новом разговоре файлов пока нет. Всё, что вы загружали и что Noos AI готовил раньше, — на вкладке «Все файлы».');
+  if (box.dataset.shown !== id) box.replaceChildren(el('div', { className: 'working' }, el('span', { className: 'spinner' }), el('span', { textContent: 'Смотрим файлы…' })));
+  try {
+    const { files } = await api(`/api/files/talk/${id}`);
+    if (seq !== filesSeq) return;
+    if (!files.length) return empty('В этом разговоре пока нет файлов. Сюда попадает то, что вы приложили к сообщениям, и то, что Noos AI для вас подготовил. Остальное — на вкладке «Все файлы».');
+    box.dataset.shown = id;
+    box.replaceChildren(...files.sort((a, b) => base(a).localeCompare(base(b), 'ru')).map(file => el('div', { className: 'file-row', html: icon('file', 18) },
+      el('span', { className: 'file-name file-name-big', title: file },
+        el('span', { textContent: base(file) }),
+        ...(file.includes('/') ? [el('span', { className: 'file-sub', textContent: file.slice(0, file.lastIndexOf('/')) })] : [])),
+      el('a', { className: 'btn-small', href: `/api/oc/fs/read/${encPath(file)}`, download: base(file), html: `${icon('download', 14)}Скачать` }))));
+  } catch {
+    if (seq === filesSeq) empty('Не получилось показать файлы. Попробуйте ещё раз.');
+  }
+}
+
 let filesSeq = 0;
 async function loadFiles() {
   const seq = ++filesSeq;
+  const own = !state.shared; // в чужом разговоре выбора нет: там либо его копия, либо рабочая папка автора
   $('upload-btn').hidden = reading(); // в копию чужого разговора ничего не загружают
+  $('files-view').hidden = !own;
+  $('files-talk').setAttribute('aria-selected', String(state.filesView === 'talk'));
+  $('files-all').setAttribute('aria-selected', String(state.filesView === 'all'));
   if (reading()) return renderCopyFiles();
+  if (own && state.filesView === 'talk') return loadTalkFiles(seq);
+  $('file-list').dataset.shown = '';
   const dir = state.filesDir;
   renderCrumbs();
   try {
@@ -1098,6 +1131,12 @@ async function uploadFiles(fileList, dir) {
   if (done.length) toast(done.length === 1 ? 'Файл загружен' : `Загружено файлов: ${done.length}`);
   if (state.panel.open && state.panel.tab === 'files') loadFiles();
   return done;
+}
+
+// Загрузка из панели «Файлы». Загруженное в разговоре ещё не названо, поэтому показываем его во «Всех файлах»
+async function uploadToPanel(files) {
+  const done = await uploadFiles(files, state.filesDir);
+  if (done.length && !state.shared && state.filesView === 'talk') { state.filesView = 'all'; loadFiles(); }
 }
 
 function renderAttachments() {
@@ -1884,7 +1923,8 @@ function initStatic() {
   $('attach-btn').addEventListener('click', () => $('attach-input').click());
   $('attach-input').addEventListener('change', (e) => { attach(e.target.files); e.target.value = ''; });
   $('upload-btn').addEventListener('click', () => $('upload-input').click());
-  $('upload-input').addEventListener('change', (e) => { uploadFiles(e.target.files, state.filesDir); e.target.value = ''; });
+  $('upload-input').addEventListener('change', (e) => { uploadToPanel(e.target.files); e.target.value = ''; });
+  for (const view of ['talk', 'all']) $(`files-${view}`).addEventListener('click', () => { state.filesView = view; loadFiles(); });
 
   // Перетаскивание: на список файлов — в открытую папку, на переписку — приложить к сообщению
   const dropZone = (node, onDrop, cls) => {
@@ -1896,7 +1936,7 @@ function initStatic() {
       onDrop(e.dataTransfer.files);
     });
   };
-  dropZone($('body-files'), (files) => { if (!reading()) uploadFiles(files, state.filesDir); }, 'files-drop');
+  dropZone($('body-files'), (files) => { if (!reading()) uploadToPanel(files); }, 'files-drop');
   dropZone(document.querySelector('.chat'), attach);
 
   document.addEventListener('visibilitychange', () => {

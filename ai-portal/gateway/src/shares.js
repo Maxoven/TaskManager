@@ -315,6 +315,16 @@ async function copyFiles(ep, images, documents, dir, old, oldDir) {
 }
 
 // Снять свежую копию разговора в папку описания meta (meta при этом дополняется названием, временем и списком файлов)
+// Файлы одного разговора для панели «Файлы» у самого владельца: те же правила, что у копии, но только то,
+// что сейчас лежит в рабочей папке
+async function talkFiles(ep, sessionId) {
+  const { messages, raw } = await readSession(ep, sessionId);
+  const talk = talkOf(raw);
+  const all = await workspaceFiles(ep);
+  const picked = new Set([...imageFiles(messages).map(f => f.normalize('NFC')), ...talk.direct, ...await namedIn(all, talk.text)]);
+  return all.filter(f => picked.has(f));
+}
+
 async function snapshot(meta, ep) {
   const { title, messages, raw, model } = await readSession(ep, meta.sessionId);
   const body = JSON.stringify(messages);
@@ -474,4 +484,4 @@ function leave(id, userId) {
   });
 }
 
-module.exports = { ShareError, listFor, share, refresh, unshare, open, writable, watchWriter, hasWriters, fileOf, leave };
+module.exports = { ShareError, listFor, share, refresh, unshare, open, writable, watchWriter, hasWriters, fileOf, leave, talkFiles };

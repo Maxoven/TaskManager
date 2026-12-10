@@ -1,4 +1,4 @@
-// Адреса «Поделиться разговором»: /api/people и /api/shares/*. Сами копии разговоров — в shares.js.
+// Адреса «Поделиться разговором»: /api/people и /api/shares/*; /api/files/talk/<разговор> — файлы своего разговора. Сами копии разговоров — в shares.js.
 const shares = require('./shares');
 
 module.exports = function shareRoutes(app, { requireSession, json, containers, people }) {
@@ -23,6 +23,16 @@ module.exports = function shareRoutes(app, { requireSession, json, containers, p
     } catch {
       res.status(502).json({ error: 'Не получилось получить список людей. Попробуйте ещё раз.' });
     }
+  });
+
+  // Панель «Файлы», вид «Этот разговор»: что из рабочей папки относится к разговору
+  app.get('/api/files/talk/:sessionId', requireSession, async (req, res) => {
+    try {
+      if (!/^[A-Za-z0-9_-]+$/.test(req.params.sessionId)) return res.status(404).json({ error: 'Разговор не найден.' });
+      const ep = await containers.endpoint(req.session.uid);
+      if (!ep) return res.status(409).json({ state: 'asleep', error: 'Noos AI спит' });
+      res.json({ files: await shares.talkFiles(ep, req.params.sessionId) });
+    } catch (e) { shareFail(res, e, 'talk files'); }
   });
 
   app.get('/api/shares', requireSession, (req, res) => res.json(shares.listFor(Number(req.session.uid))));
