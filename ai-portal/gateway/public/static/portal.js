@@ -641,56 +641,125 @@ function chooseModel(key) {
 }
 
 // ─── Голосовой ввод ─────────────────────────────────────────────────────────
-// Речь в текст переводит сам браузер (Chrome, Edge, Safari); звук на наш сервер не передаётся.
-// В браузерах без этой возможности (Firefox) кнопки нет.
-const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-let recognition = null;
+// Страница записывает микрофон (mic-worklet.js: 16 кГц, моно) и отдаёт запись шлюзу; речь в текст переводит DeepSeek
+// (src/dictate.js). Текст появляется в поле после остановки записи. За раз распознаётся до двух минут, поэтому длинную
+// диктовку режем сами: после CUT_AFTER секунд — на первой паузе, самое позднее на CUT_AT.
+const MIC_RATE = 16000;
+const CUT_AFTER = 90;
+const CUT_AT = 110;
+const QUIET = 250;          // средняя громкость куска (из 32767), ниже которой человек молчит
+const MIC_MAX_MS = 600000;  // забытый микрофон выключаем сами
+const canDictate = !!(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode);
+let dictation = null;            // идущая запись
+let hearing = Promise.resolve(); // очередь распознавания: куски дописываются в поле по порядку
+let hearingCount = 0;
 
-function stopDictation() {
-  const rec = recognition;
-  recognition = null;
-  try { rec?.stop(); } catch { /* уже остановлен */ }
-  $('mic-btn').setAttribute('aria-pressed', 'false');
-  $('mic-btn').title = 'Надиктовать';
-  $('input').placeholder = 'Напишите задачу обычными словами…';
+function micState() {
+  const btn = $('mic-btn');
+  btn.setAttribute('aria-pressed', String(!!dictation));
+  btn.setAttribute('aria-busy', String(!dictation && hearingCount > 0));
+  btn.title = dictation ? 'Остановить запись' : 'Надиктовать';
+  $('input').placeholder = dictation ? 'Говорите…' : hearingCount ? 'Распознаю…' : 'Напишите задачу обычными словами…';
 }
 
-function startDictation() {
-  const input = $('input');
-  const before = input.value.trim() ? `${input.value.trim()} ` : '';
-  let finalText = '';
-  const rec = new Recognition();
-  rec.lang = 'ru-RU';
-  rec.continuous = true;
-  rec.interimResults = true;
-  rec.onresult = (event) => {
-    let interim = '';
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      const piece = event.results[i][0].transcript;
-      if (event.results[i].isFinal) finalText += piece; else interim += piece;
+function wav(chunks, length) {
+  const out = new DataView(new ArrayBuffer(44 + length * 2));
+  const str = (at, text) => { for (let i = 0; i < text.length; i++) out.setUint8(at + i, text.charCodeAt(i)); };
+  str(0, 'RIFF'); out.setUint32(4, 36 + length * 2, true); str(8, 'WAVEfmt '); out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, MIC_RATE, true); out.setUint32(28, MIC_RATE * 2, true);
+  out.setUint16(32, 2, true); out.setUint16(34, 16, true); str(36, 'data'); out.setUint32(40, length * 2, true);
+  let at = 44;
+  for (const chunk of chunks) for (const value of chunk) { out.setInt16(at, value, true); at += 2; }
+  return out.buffer;
+}
+
+// Кусок записи — в текст и в конец поля
+function hear(chunks, length) {
+  if (length < MIC_RATE / 2) return; // короче полсекунды — случайное нажатие
+  const body = wav(chunks, length);
+  hearingCount++;
+  micState();
+  hearing = hearing.then(async () => {
+    try {
+      const r = await fetch('/api/dictate', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body });
+      if (r.status === 401) return toLogin();
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) return toast(data.error || 'Не получилось распознать речь. Попробуйте ещё раз.');
+      if (!data.text) return toast('Не расслышал. Попробуйте ещё раз, ближе к микрофону.');
+      const input = $('input');
+      input.value = `${input.value.trimEnd()} ${data.text}`.trimStart();
+      autosize();
+      input.scrollTop = input.scrollHeight;
+    } catch {
+      toast('Нет связи с порталом — запись не распознана.');
+    } finally {
+      hearingCount--;
+      micState();
     }
-    input.value = (before + finalText + interim).replace(/\s+/g, ' ').trimStart();
-    autosize();
-    input.scrollTop = input.scrollHeight;
+  });
+}
+
+function closeMic(rec) {
+  clearTimeout(rec.timer);
+  rec.stream?.getTracks().forEach(track => track.stop());
+  rec.context?.close().catch(() => {});
+}
+
+function stopDictation() {
+  const rec = dictation;
+  if (!rec) return;
+  dictation = null;
+  if (!rec.node) return micState(); // микрофон ещё включается — startDictation закроет его сам
+  // Остаток звука микрофон отдаёт отдельным сообщением; не пришло за полсекунды — берём что есть
+  hearingCount++;
+  micState();
+  rec.finish = () => {
+    if (rec.done) return;
+    rec.done = true;
+    closeMic(rec);
+    hear(rec.chunks, rec.length);
+    hearingCount--;
+    micState();
+    $('input').focus();
   };
-  rec.onerror = (event) => {
-    if (event.error === 'no-speech' || event.error === 'aborted') return;
-    toast(event.error === 'not-allowed' || event.error === 'service-not-allowed'
-      ? 'Браузер не дал доступ к микрофону. Разрешите его в настройках сайта (значок слева от адреса).'
-      : event.error === 'audio-capture' ? 'Микрофон не найден.'
-      : 'Не получилось распознать речь. Попробуйте ещё раз.');
-  };
-  // Браузер сам обрывает запись после паузы — тогда просто выключаем кнопку, текст остаётся в поле
-  rec.onend = () => { if (recognition === rec) stopDictation(); input.focus(); };
+  rec.node.port.postMessage('end');
+  setTimeout(rec.finish, 500);
+}
+
+async function startDictation() {
+  const rec = { chunks: [], length: 0 };
+  dictation = rec;
+  micState();
   try {
-    rec.start();
-  } catch {
-    return toast('Не получилось включить микрофон. Попробуйте ещё раз.');
+    rec.context = new AudioContext();
+    rec.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    await rec.context.audioWorklet.addModule(import.meta.url.replace('portal.js', 'mic-worklet.js'));
+    await rec.context.resume();
+    if (dictation !== rec) return closeMic(rec); // остановили, пока браузер спрашивал разрешение
+    rec.node = new AudioWorkletNode(rec.context, 'mic', { numberOfOutputs: 0 });
+  } catch (e) {
+    closeMic(rec);
+    if (dictation === rec) dictation = null;
+    micState();
+    return toast(e.name === 'NotAllowedError' || e.name === 'SecurityError'
+      ? 'Браузер не дал доступ к микрофону. Разрешите его в настройках сайта (значок слева от адреса).'
+      : e.name === 'NotFoundError' ? 'Микрофон не найден.'
+      : 'Не получилось включить микрофон. Попробуйте ещё раз.');
   }
-  recognition = rec;
-  $('mic-btn').setAttribute('aria-pressed', 'true');
-  $('mic-btn').title = 'Остановить запись';
-  input.placeholder = 'Говорите…';
+  rec.node.port.onmessage = ({ data }) => {
+    if (!data) return rec.finish?.();
+    rec.chunks.push(data);
+    rec.length += data.length;
+    const seconds = rec.length / MIC_RATE;
+    const quiet = data.reduce((sum, value) => sum + Math.abs(value), 0) / data.length < QUIET;
+    if (seconds >= CUT_AT || (seconds >= CUT_AFTER && quiet)) {
+      hear(rec.chunks, rec.length);
+      rec.chunks = []; rec.length = 0;
+    }
+  };
+  rec.context.createMediaStreamSource(rec.stream).connect(rec.node);
+  rec.stream.getAudioTracks()[0].onended = () => { if (dictation === rec) stopDictation(); };
+  rec.timer = setTimeout(() => { if (dictation === rec) { stopDictation(); toast('Запись остановлена: прошло десять минут.'); } }, MIC_MAX_MS);
 }
 
 // ─── Отправка ───────────────────────────────────────────────────────────────
@@ -701,7 +770,8 @@ function autosize() {
 }
 
 async function send(text) {
-  if (recognition) stopDictation();
+  // Идёт запись или распознавание — текста в поле ещё нет: заканчиваем запись, отправит человек следующим нажатием
+  if (dictation || hearingCount) return stopDictation();
   text = String(text || '').trim();
   if ((state.shared && !canWriteShared()) || state.busy || (!text && !state.attachments.length)) return;
   const files = state.attachments.slice();
@@ -1199,7 +1269,7 @@ async function openShared(id, quiet = false) {
   const item = state.shares.inbox.find(s => s.id === id);
   if (quiet && (guest() || state.busy)) return; // вживую копия не нужна; пока идёт отправка — не мешаем
   if (!quiet) {
-    if (recognition) stopDictation();
+    stopDictation();
     closeShared();
     state.currentId = null; state.busy = false;
     resetTurn();
@@ -1794,10 +1864,10 @@ function initStatic() {
   $('logout-btn').addEventListener('click', async () => { await fetch('/api/logout', { method: 'POST' }); toLogin(); });
   $('stop-btn').addEventListener('click', stop);
 
-  if (Recognition) {
+  if (canDictate) {
     $('mic-btn').innerHTML = icon('mic', 20);
     $('mic-btn').hidden = false;
-    $('mic-btn').addEventListener('click', () => (recognition ? stopDictation() : startDictation()));
+    $('mic-btn').addEventListener('click', () => (dictation ? stopDictation() : startDictation()));
   }
   renderModel();
   $('model-btn').addEventListener('click', () => toggleModelMenu());

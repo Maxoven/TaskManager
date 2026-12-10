@@ -1,6 +1,7 @@
 // Шлюз ai.ecoestate.tv — простой чат с помощником для людей без технической подготовки.
 //   /, /login, /static/*   — страницы портала
 //   /api/login|logout|me|start|ping, /api/files/upload — своё API
+//   /api/dictate           — запись с микрофона в текст (dictate.js)
 //   /api/people, /api/shares/* — поделиться разговором с другими людьми портала
 //   /api/shared/<id>/*, /shared-screen/<id>/* — гость пишет в чужом разговоре: запросы идут в рабочее место владельца
 //   /api/oc/*              — узкий список запросов к OpenCode в среде человека (разговоры, сообщения, события, файлы)
@@ -20,6 +21,7 @@ const services = require('./services');
 const sitesAccess = require('./sitesAccess');
 const servicesNote = require('./servicesNote');
 const people = require('./people');
+const dictate = require('./dictate');
 
 const COOKIE = 'aip_session';
 const SESSION_DAYS = 30;
@@ -269,6 +271,17 @@ app.post('/api/files/upload', requireSession, async (req, res) => {
   } catch (e) {
     console.error('[upload]', e.message);
     res.status(500).json({ error: 'Не получилось сохранить файл' });
+  }
+});
+
+// ─── Диктовка ───────────────────────────────────────────────────────────────
+app.post('/api/dictate', requireSession, express.raw({ type: 'audio/wav', limit: dictate.MAX_BYTES }), async (req, res) => {
+  try {
+    res.json({ text: await dictate.transcribe(req.body, req.session.uid) });
+  } catch (e) {
+    if (e instanceof dictate.DictateError) return res.status(e.status).json({ error: e.message });
+    console.error('[диктовка]', e.message);
+    res.status(502).json({ error: 'Не получилось распознать речь. Попробуйте ещё раз.' });
   }
 });
 

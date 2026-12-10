@@ -430,5 +430,7 @@ button.file-name { justify-content: flex-start; min-height: 36px; padding: 0; fo
 .composer-mic { width: var(--control-height); min-height: var(--control-height); padding: 0; border-radius: var(--radius-lg); color: var(--color-text-muted); flex-shrink: 0; }
 .composer-mic:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
 .composer-mic[aria-pressed="true"] { background: var(--status-danger-bg); color: var(--status-danger-fg); animation: mic-pulse 1.4s var(--ease-in-out) infinite; }
+.composer-mic[aria-busy="true"] { color: var(--color-text); animation: mic-wait 1s var(--ease-in-out) infinite; }
+@keyframes mic-wait { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @keyframes mic-pulse { 0%, 100% { box-shadow: 0 0 0 0 var(--status-danger-border); } 50% { box-shadow: 0 0 0 5px transparent; } }
 @media (max-width: 800px) { .composer-mic { width: 44px; min-height: 44px; } }
