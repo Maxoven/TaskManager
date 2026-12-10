@@ -6,6 +6,7 @@ const { promisify } = require('util');
 const Docker = require('dockerode');
 const config = require('./config');
 const { userToken } = require('./tokens');
+const sitesAccess = require('./sitesAccess');
 
 const docker = new Docker({ socketPath: '/var/run/docker.sock' });
 const run = promisify(execFile);
@@ -59,6 +60,17 @@ async function imageId() {
   return (await docker.getImage(S.image).inspect()).Id;
 }
 
+// Навык «Сайты»: папки сайтов, которые администратор разрешил человеку, подключены в его среду как /sites/<сайт> —
+// помощник правит живой сайт прямо там. Подключение задаётся при создании контейнера, поэтому набор папок записан
+// в метке aiportal.sites; разошёлся с разрешениями — среду пересоздаём (sitesSync.js, ensureRunning).
+// Файлы сайтов принадлежат группе шлюза (её даёт server/sites-access.sh), эта группа добавлена пользователю среды.
+const SITES_MOUNT = '/sites';
+const wantedSites = (userId) => sitesAccess.sitesOf(userId).map(s => s.id).sort().join(',');
+const mountedSites = (info) => info?.Config?.Labels?.['aiportal.sites'] || '';
+const siteBinds = (userId) => sitesAccess.sitesOf(userId).map(s => `${s.dir}:${SITES_MOUNT}/${s.id}`);
+// Среду надо пересоздать: другой образ или другие папки сайтов
+const outdated = async (info, userId) => info.Image !== await imageId() || mountedSites(info) !== wantedSites(userId);
+
 async function create(user, memoryMb) {
   await run('sudo', [S.volumeHelper, 'ensure', String(user.id), String(S.diskGb)]);
   const password = crypto.randomBytes(24).toString('base64url');
@@ -66,7 +78,7 @@ async function create(user, memoryMb) {
     name: nameFor(user.id),
     Image: S.image,
     Hostname: 'workspace',
-    Labels: { 'aiportal.user': String(user.id), 'aiportal.email': user.email },
+    Labels: { 'aiportal.user': String(user.id), 'aiportal.email': user.email, 'aiportal.sites': wantedSites(user.id) },
     Env: [
       `OPENCODE_PASSWORD=${password}`,
       `AIPORTAL_TOKEN=${userToken(user.id)}`,
@@ -80,8 +92,11 @@ async function create(user, memoryMb) {
       NetworkMode: S.network,
       Binds: [
         `${S.dataDir}/home/u${user.id}:/home/user`,
-        `${S.resolvConf}:/etc/resolv.conf:ro`
+        `${S.resolvConf}:/etc/resolv.conf:ro`,
+        ...siteBinds(user.id)
       ],
+      // Группа шлюза — только тем, кому подключены сайты: других файлов этой группы в среде нет
+      ...(siteBinds(user.id).length && process.getgid ? { GroupAdd: [String(process.getgid())] } : {}),
       ...memoryOf(memoryMb),
       NanoCpus: Math.round(S.cpus * 1e9),
       PidsLimit: 2048,
@@ -132,10 +147,11 @@ async function ensureRunning(user) {
     if (info?.State?.Running) {
       const ep = endpointOf(info);
       // Среда работает на прежнем образе, а человек только что открыл страницу (она уже новая): страница и среда должны
-      // быть одной версии — иначе, например, страница просит модель, которой прежний образ не знает. Если помощник
-      // сейчас ничем не занят, пересоздаём среду на новом образе; занят — оставляем, обновится в следующий раз.
-      if (info.Image !== await imageId() && await idleNow(ep)) {
-        console.log(`[среда] u${id}: образ обновился — перезапускаю на новом`);
+      // быть одной версии — иначе, например, страница просит модель, которой прежний образ не знает. Так же — если
+      // администратор включил или выключил человеку сайты. Если помощник сейчас ничем не занят, пересоздаём среду;
+      // занят — оставляем, обновится в следующий раз (снятые сайты sitesSync.js отключает и у занятой, с отсрочкой).
+      if (await outdated(info, id) && await idleNow(ep)) {
+        console.log(`[среда] u${id}: новый образ или другие сайты — перезапускаю`);
         await stop(id);
         info = await inspect(id);
       } else {
@@ -147,8 +163,8 @@ async function ensureRunning(user) {
     const running = await listRunning();
     if (running.length >= S.maxActive) return { state: 'busy', active: running.length, max: S.maxActive };
 
-    // Остановленный контейнер со старым образом пересоздаём — данные на диске пользователя, не в контейнере
-    if (info && info.Image !== await imageId()) {
+    // Остановленный контейнер со старым образом или прежним набором сайтов пересоздаём — данные на диске пользователя
+    if (info && await outdated(info, id)) {
       await docker.getContainer(nameFor(id)).remove({ force: true });
       info = null;
     }
@@ -197,19 +213,6 @@ async function exec(userId, cmd) {
   return { code: info.ExitCode, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') };
 }
 
-// Папка в среде человека ↔ архив tar. Делает сам Docker на стороне сервера: программам внутри среды мы тут не доверяем.
-async function putArchive(userId, dir, stream) {
-  await docker.getContainer(nameFor(userId)).putArchive(stream, { path: dir });
-}
-async function getArchive(userId, dir) {
-  try {
-    return await docker.getContainer(nameFor(userId)).getArchive({ path: dir });
-  } catch (e) {
-    if (e.statusCode === 404) return null; // такой папки нет
-    throw e;
-  }
-}
-
 // Программа сайта в своём контейнере (см. server/esc-api-container.sh): перезапуск и последние строки её вывода
 async function restartService(name) {
   await docker.getContainer(name).restart({ t: 5 });
@@ -224,6 +227,28 @@ async function serviceLogs(name, lines = 25) {
     }
     return Buffer.concat(out).toString('utf8').trim();
   } catch { return ''; }
+}
+
+// Пересоздать работающую среду (сменились папки сайтов): остановить и поднять заново с теми же человеком и памятью.
+// Имя и почта — из самого контейнера, разговоры и файлы — на диске человека.
+async function recreate(userId) {
+  const id = Number(userId);
+  const info = await inspect(id);
+  if (!info) return;
+  const env = (name) => (info.Config.Env || []).find(e => e.startsWith(`${name}=`))?.slice(name.length + 1) || '';
+  const user = { id, email: info.Config.Labels?.['aiportal.email'] || env('AIPORTAL_USER_EMAIL'), name: env('AIPORTAL_USER_NAME') };
+  await stop(id);
+  return ensureRunning(user);
+}
+
+// Набор подключённых папок сайтов у созданной среды и какой он должен быть сейчас
+async function sitesMounts(userId) {
+  const info = await inspect(userId);
+  return { have: mountedSites(info), want: wantedSites(userId) };
+}
+
+async function idle(userId) {
+  return idleNow(await endpoint(userId));
 }
 
 async function stop(userId) {
@@ -259,4 +284,7 @@ function startReaper() {
   }, 60000).unref();
 }
 
-module.exports = { ensureRunning, endpoint, exec, putArchive, getArchive, restartService, serviceLogs, stop, status, touch, listRunning, listRunningDetailed, startReaper };
+module.exports = {
+  ensureRunning, recreate, sitesMounts, idle, SITES_MOUNT, endpoint, exec, restartService, serviceLogs, stop, status, touch,
+  listRunning, listRunningDetailed, startReaper
+};

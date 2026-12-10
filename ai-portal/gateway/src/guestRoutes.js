@@ -6,6 +6,7 @@
 const http = require('http');
 const shares = require('./shares');
 const { notePrompt } = require('./sitesMcp');
+const sitesLive = require('./sitesLive');
 
 const ID = '[A-Za-z0-9_-]+';
 const MAX_PROMPT = 20 * 1024; // как у остальных запросов страницы к шлюзу
@@ -93,6 +94,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
   // помощник у каждого сообщения видит автора и не приписывает «я», «моя почта» одного человека другому.
   app.post(`/api/oc/session/:sid/prompt`, requireSession, async (req, res, next) => {
     notePrompt(uid(req), null); // пишет сам хозяин — навык «Сайты» знает, что последнее слово было его
+    await sitesLive.beforePrompt(uid(req)).catch(e => console.error('[sites] версия перед сообщением:', e.message));
     if (!shares.hasWriters(uid(req), req.params.sid)) return next();
     try {
       const ep = await containers.endpoint(req.session.uid);
@@ -139,7 +141,8 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
     try { text = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.text; } catch { text = null; }
     if (typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'Пустое сообщение' });
     const mark = authorMark(req.session.name || req.session.email, req.session.email);
-    notePrompt(meta.ownerId, req.session.name || req.session.email); // навык «Сайты»: по слову гостя сайт не выкладывается
+    notePrompt(meta.ownerId, req.session.name || req.session.email); // навык «Сайты»: по слову гостя сайт не откатывается
+    await sitesLive.beforePrompt(meta.ownerId).catch(e => console.error('[sites] версия перед сообщением:', e.message));
     await relay(res, await ocFetch(ep, `/session/${meta.sessionId}/prompt`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: `${mark}\n${text}` })
     }));

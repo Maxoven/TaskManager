@@ -1,26 +1,22 @@
-// Версии сайта: что лежит в папке сайта на сервере, что человек изменил у себя, и как вернуть прежнее.
+// Версии сайта: что лежит в папке сайта на сервере и как вернуть прежнее. Помощник правит папку сайта напрямую
+// (она подключена в его среду как /sites/<сайт>), а шлюз записывает её состояние версией перед каждым сообщением
+// человека и после каждого ответа помощника (sitesLive.js).
 // Состояние сайта — «опись»: путь файла → отпечаток содержимого (sha1) и размер. Само содержимое лежит один раз
 // в objects/ под именем отпечатка, поэтому каждая следующая версия занимает место только на изменённые файлы.
 // Папку сайта меняем только здесь: новый файл пишется рядом и переименовывается, по ссылкам не ходим.
 //   <dataDir>/<сайт>/objects/ab/<sha1>   содержимое файлов
 //   <dataDir>/<сайт>/manifests/<id>.json описи
 //   <dataDir>/<сайт>/versions.json       версии: кто, когда, что изменил, опись «после»
-//   <dataDir>/<сайт>/opened.json         с какой описи человек начал править (чтобы не затереть чужие правки)
 //   <dataDir>/journal.jsonl              журнал всех действий
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
-const { Transform } = require('stream');
-const { pipeline } = require('stream/promises');
-const tar = require('tar-stream');
-const tarfs = require('tar-fs');
 const config = require('./config');
 
 const LIMITS = { files: 20000, fileBytes: 300 * 1024 * 1024, totalBytes: 1536 * 1024 * 1024, path: 400, segment: 255 };
 const KEEP_VERSIONS = 30;                 // к стольким последним версиям можно вернуться
 const OBJECT_GRACE_MS = 6 * 3600 * 1000;  // свежее содержимое не чистим: оно может быть нужно идущей выкладке
-const OPENED_TTL_MS = 30 * 24 * 3600 * 1000;
 const LOCK_STALE_MS = 15 * 60 * 1000;
 // Служебный мусор и чужие хранилища: не копируем человеку, не выкладываем и на сайте не трогаем
 const NEVER = new Set(['.DS_Store', 'Thumbs.db', '.git', '.svn', '.hg']);
@@ -84,6 +80,10 @@ async function hashFile(file) {
   return hash.digest('hex');
 }
 
+// Отпечатки файлов, которые не менялись (тот же размер, время изменения и номер файла), второй раз не считаем:
+// обход сайта перед каждым сообщением тогда стоит одного stat на файл.
+const hashCache = new Map(); // `${сайт}\0${путь}` → { s, m, i, h }
+
 // Что сейчас лежит в папке сайта. Ссылки и прочее необычное не берём (odd) — и не трогаем.
 async function scanLive(site) {
   const files = {}; const odd = [];
@@ -96,7 +96,13 @@ async function scanLive(site) {
       if (e.isDirectory()) await walk(path.join(dir, e.name), rel);
       else if (e.isFile()) {
         const full = path.join(dir, e.name);
-        files[rel] = { h: await hashFile(full), s: (await fsp.stat(full)).size };
+        const st = await fsp.stat(full);
+        const key = `${site.id}\0${rel}`;
+        const known = hashCache.get(key);
+        let h;
+        if (known && known.s === st.size && known.m === st.mtimeMs && known.i === st.ino) h = known.h;
+        else { h = await hashFile(full); hashCache.set(key, { s: st.size, m: st.mtimeMs, i: st.ino, h }); }
+        files[rel] = { h, s: st.size };
       } else odd.push(rel);
     }
   }
@@ -114,82 +120,11 @@ async function storeLive(site, manifest) {
     await fsp.copyFile(path.join(site.dir, rel), tmp);
     if (await hashFile(tmp) !== f.h) {
       await fsp.rm(tmp, { force: true });
+      hashCache.delete(`${site.id}\0${rel}`); // в следующий раз посчитаем заново
       throw new SiteError('The site is being changed by someone else right now. Try again in a minute.');
     }
     await fsp.rename(tmp, target);
   }
-}
-
-// ─── Копия человеку: папка сайта архивом ────────────────────────────────────
-function pack(site, folder, uid) {
-  return tarfs.pack(site.dir, {
-    ignore: (name) => {
-      const rel = path.relative(site.dir, name).split(path.sep).join('/');
-      if (!rel) return false;
-      if (cleanRel(rel) !== rel || !visible(site, rel)) return true;
-      const st = fs.lstatSync(name);
-      return !st.isFile() && !st.isDirectory();
-    },
-    map: (header) => {
-      header.name = `${folder}/${header.name}`;
-      header.uid = uid; header.gid = uid; header.uname = ''; header.gname = '';
-      header.mode = header.type === 'directory' ? 0o755 : 0o644;
-      return header;
-    }
-  });
-}
-
-// ─── Копия от человека: архив его папки → опись и содержимое в хранилище ───
-// Архиву не доверяем: берём только обычные файлы с чистыми путями, остальное перечисляем в skipped.
-async function ingest(site, stream) {
-  const files = {}; const skipped = [];
-  let total = 0; let count = 0;
-  const tmpDir = path.join(storeDir(site), 'incoming');
-  await fsp.mkdir(tmpDir, { recursive: true });
-  const extract = tar.extract();
-
-  async function entry(header, body) {
-    const drain = async () => { for await (const _ of body) { /* пропускаем */ } };
-    // Первая часть пути — сама папка («ecosana.club/…»), её отбрасываем
-    const inner = String(header.name || '').replace(/^(\.\/)+/, '').split('/').slice(1).join('/');
-    if (!inner.replace(/\/+$/, '')) return drain();
-    const rel = cleanRel(inner);
-    if (header.type === 'directory') return drain();
-    if (!rel) { skipped.push({ path: inner.slice(0, 200), why: 'name' }); return drain(); }
-    if (!visible(site, rel)) return drain();
-    if (header.type !== 'file') { skipped.push({ path: rel, why: 'link' }); return drain(); }
-    if (++count > LIMITS.files) throw new SiteError(`Too many files in the folder (limit ${LIMITS.files}).`);
-
-    const hash = crypto.createHash('sha1'); let size = 0;
-    const meter = new Transform({
-      transform(chunk, _enc, done) {
-        size += chunk.length; total += chunk.length;
-        if (size > LIMITS.fileBytes) return done(new SiteError(`File «${rel}» is too big (limit ${LIMITS.fileBytes / 1048576} MB).`));
-        if (total > LIMITS.totalBytes) return done(new SiteError(`The folder is too big (limit ${LIMITS.totalBytes / 1048576} MB).`));
-        hash.update(chunk); done(null, chunk);
-      }
-    });
-    const tmp = path.join(tmpDir, rand());
-    try {
-      await pipeline(body, meter, fs.createWriteStream(tmp));
-      const sha = hash.digest('hex');
-      const target = objectFile(site, sha);
-      if (await exists(target)) await fsp.rm(tmp, { force: true });
-      else { await fsp.mkdir(path.dirname(target), { recursive: true }); await fsp.rename(tmp, target); }
-      files[rel] = { h: sha, s: size };
-    } catch (e) { await fsp.rm(tmp, { force: true }); throw e; }
-  }
-
-  await new Promise((resolve, reject) => {
-    let failed = false;
-    const fail = (e) => { if (failed) return; failed = true; stream.destroy(); extract.destroy(); reject(e); };
-    extract.on('entry', (header, body, next) => { entry(header, body).then(() => next(), fail); });
-    extract.on('finish', resolve);
-    extract.on('error', fail);
-    stream.on('error', fail);
-    stream.pipe(extract);
-  });
-  return { manifest: manifestOf(files), skipped };
 }
 
 // ─── Сравнение ──────────────────────────────────────────────────────────────
@@ -204,19 +139,6 @@ function diff(from, to) {
   return { added, changed, removed, count: added.length + changed.length + removed.length };
 }
 
-// Правки человека (base → mine) поверх того, что сейчас на сайте (live). Чужие правки сохраняются;
-// если один и тот же файл изменили и человек, и кто-то ещё — это конфликт, такие файлы не выкладываем.
-function merge(base, mine, live) {
-  const files = { ...live.files }; const conflicts = [];
-  for (const p of new Set([...Object.keys(base.files), ...Object.keys(mine.files)])) {
-    const b = base.files[p], m = mine.files[p], l = live.files[p];
-    if (same(b, m)) continue;                       // человек этот файл не трогал
-    if (same(l, b) || same(l, m)) { if (m) files[p] = m; else delete files[p]; }
-    else conflicts.push(p);
-  }
-  return { target: manifestOf(files), conflicts: conflicts.sort() };
-}
-
 // ─── Запись в папку сайта ───────────────────────────────────────────────────
 // Каталог для файла: создаём по одному уровню и убеждаемся, что это настоящая папка, а не ссылка наружу
 async function safeDir(site, relDir) {
@@ -224,7 +146,8 @@ async function safeDir(site, relDir) {
   for (const part of relDir ? relDir.split('/') : []) {
     dir = path.join(dir, part);
     let st = await fsp.lstat(dir).catch(() => null);
-    if (!st) { await fsp.mkdir(dir, { mode: 0o755 }); st = await fsp.lstat(dir); }
+    // Группа шлюза пишет, помощник (он в этой группе) тоже; setgid — новые файлы внутри остаются в той же группе
+    if (!st) { await fsp.mkdir(dir); await fsp.chmod(dir, 0o2775); st = await fsp.lstat(dir); }
     if (!st.isDirectory()) throw new SiteError(`Cannot write into «${relDir}»: «${path.relative(site.dir, dir)}» on the site is not a folder.`);
   }
   return dir;
@@ -270,7 +193,7 @@ async function apply(site, target) {
     const tmp = path.join(dir, `.${name.slice(0, 100)}.${rand()}.tmp`);
     try {
       await fsp.copyFile(objectFile(site, target.files[p].h), tmp);
-      await fsp.chmod(tmp, 0o644);
+      await fsp.chmod(tmp, 0o664); // помощник правит файлы через группу — после отката они должны остаться ему доступны
       await fsp.rename(tmp, full);
     } catch (e) { await fsp.rm(tmp, { force: true }); throw e; }
   }
@@ -282,7 +205,6 @@ async function apply(site, target) {
 
 // ─── Версии ─────────────────────────────────────────────────────────────────
 const versionsFile = (site) => path.join(storeDir(site), 'versions.json');
-const openedFile = (site) => path.join(storeDir(site), 'opened.json');
 const listVersions = (site) => readJson(versionsFile(site), []);
 const summary = (change) => ({
   added: change.added.length, changed: change.changed.length, removed: change.removed.length,
@@ -297,9 +219,9 @@ async function addVersion(site, entry) {
   return version;
 }
 
-// Текущее состояние сайта записано как версия: самая первая («до портала») и любые правки мимо портала.
-// Возвращает опись сайта сейчас; содержимое всех его файлов после этого есть в хранилище.
-async function checkpoint(site) {
+// Текущее состояние сайта записано как версия: самая первая («до портала»), правки помощника (as — чьи и что это)
+// и любые правки мимо портала. Возвращает опись сайта сейчас; содержимое всех его файлов после этого есть в хранилище.
+async function checkpoint(site, as = null) {
   const { manifest, odd } = await scanLive(site);
   const versions = await listVersions(site);
   const last = versions[versions.length - 1];
@@ -308,29 +230,18 @@ async function checkpoint(site) {
     await saveManifest(site, manifest);
     const before = last ? await loadManifest(site, last.after) : null;
     await addVersion(site, {
-      kind: last ? 'outside' : 'baseline', user: null, after: manifest.id,
-      note: last ? 'Сайт изменён не через портал' : 'Состояние сайта до первой выкладки через портал',
+      kind: !last ? 'baseline' : as ? 'edit' : 'outside', user: as?.user ?? null, after: manifest.id,
+      note: !last ? 'Состояние сайта до первой правки через портал' : as?.note || 'Сайт изменён не через портал',
       ...(before ? summary(diff(before, manifest)) : { added: 0, changed: 0, removed: 0, files: [] })
     });
   }
   return { manifest, odd };
 }
 
-async function getOpened(site, userId) { return (await readJson(openedFile(site), {}))[String(userId)] || null; }
-async function setOpened(site, userId, base) {
-  const opened = await readJson(openedFile(site), {});
-  if (base) opened[String(userId)] = { base, at: new Date().toISOString() }; else delete opened[String(userId)];
-  await writeJson(openedFile(site), opened);
-}
-
 // Чистка: описи и содержимое, на которые больше ничто не ссылается
 async function prune(site) {
   const versions = await listVersions(site);
-  const opened = await readJson(openedFile(site), {});
-  let touched = false;
-  for (const [uid, o] of Object.entries(opened)) if (Date.now() - Date.parse(o.at) > OPENED_TTL_MS) { delete opened[uid]; touched = true; }
-  if (touched) await writeJson(openedFile(site), opened);
-  const keepIds = new Set([...versions.slice(-KEEP_VERSIONS).map(v => v.after), ...Object.values(opened).map(o => o.base)]);
+  const keepIds = new Set(versions.slice(-KEEP_VERSIONS).map(v => v.after));
   const used = new Set();
   const dir = path.join(storeDir(site), 'manifests');
   for (const name of await fsp.readdir(dir).catch(() => [])) {
@@ -348,11 +259,8 @@ async function prune(site) {
       if (st && now - st.mtimeMs > OBJECT_GRACE_MS) await fsp.rm(file, { force: true });
     }
   }
-  const incoming = path.join(storeDir(site), 'incoming');
-  for (const name of await fsp.readdir(incoming).catch(() => [])) {
-    const st = await fsp.stat(path.join(incoming, name)).catch(() => null);
-    if (st && now - st.mtimeMs > OBJECT_GRACE_MS) await fsp.rm(path.join(incoming, name), { force: true });
-  }
+  // Остаток прежней схемы с копиями: папка приёма архивов больше не нужна
+  await fsp.rm(path.join(storeDir(site), 'incoming'), { recursive: true, force: true });
 }
 
 // ─── Очередь: с одним сайтом работает кто-то один (и в шлюзе, и из командной строки администратора) ───
@@ -387,6 +295,6 @@ function journal(entry) {
 }
 
 module.exports = {
-  SiteError, LIMITS, KEEP_VERSIONS, cleanRel, visible, manifestOf, totalBytes, scanLive, pack, ingest, diff, merge, apply,
-  saveManifest, loadManifest, listVersions, addVersion, checkpoint, summary, getOpened, setOpened, prune, locked, journal
+  SiteError, LIMITS, KEEP_VERSIONS, cleanRel, visible, manifestOf, totalBytes, scanLive, diff, apply,
+  saveManifest, loadManifest, listVersions, addVersion, checkpoint, summary, prune, locked, journal
 };

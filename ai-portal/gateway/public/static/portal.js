@@ -201,14 +201,13 @@ const base = (p) => String(p || '').split('/').filter(Boolean).pop() || '';
 const searchLabel = (query) => (query ? `Ищу в интернете: «${String(query).slice(0, 80)}»` : 'Ищу в интернете');
 const pageLabel = (url) => (host(url) ? `Читаю страницу ${host(url)}` : 'Читаю страницу в интернете');
 
-// Навык «Сайты»: правка и выкладка сайтов с сервера
+// Навык «Сайты»: правка сайтов на сервере (сами файлы помощник правит напрямую, здесь — версии и перезапуск)
 function siteLabel(tool, site) {
   const name = String(site || '').replace(/-program$/, '');
   const of = name ? ` ${name}` : '';
-  if (/\.publish$/.test(tool)) return `Выкладываю сайт${of}`;
   if (/\.rollback$/.test(tool)) return `Возвращаю прежнюю версию сайта${of}`;
-  if (/\.open$/.test(tool)) return `Беру сайт${of} в работу`;
-  if (/\.changes$/.test(tool)) return `Сверяю изменения сайта${of}`;
+  if (/\.restart$/.test(tool)) return `Перезапускаю программу сайта${of}`;
+  if (/\.history$/.test(tool)) return `Смотрю версии сайта${of}`;
   return 'Работаю с сайтом';
 }
 
@@ -245,7 +244,7 @@ function stepLabel(name, input = {}, metadata = {}) {
       if (/\bweb\.read\b/.test(code)) return pageLabel(url);
       if (/mail_/.test(code)) return 'Работаю с почтой';
       if (/taskmanager\./.test(code)) return 'Работаю с Task Manager';
-      if (/\bsites\.publish\b/.test(code)) return 'Выкладываю сайт';
+      if (/\bsites\.rollback\b/.test(code)) return 'Возвращаю прежнюю версию сайта';
       if (/\bsites\./.test(code)) return 'Работаю с сайтом';
       return 'Пользуюсь подключённым сервисом';
     }

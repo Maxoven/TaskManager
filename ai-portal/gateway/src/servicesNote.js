@@ -39,7 +39,7 @@ function build({ mcp, names = {}, sites = [], mail = null }) {
   else no.push('The cloud browser is not answering right now.');
 
   if (sites.length && on('sites')) {
-    yes.push(`\`sites\` — editing and publishing the team's websites: ${
+    yes.push(`\`sites\` — the team's websites, live folders in /sites/ (edit them directly; versions, rollback, restart): ${
       sites.map(s => s.until ? `${one(s.id)} (until ${when(s.until)} Moscow time)` : one(s.id)).join(', ')}.`);
   } else {
     no.push('Editing the team\'s websites — only the administrator (Максим) switches it on.');

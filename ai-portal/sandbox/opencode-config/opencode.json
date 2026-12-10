@@ -14,14 +14,14 @@
         "glm-5.4": {
           "name": "GLM-5.4",
           "limit": {
-            "context": 1000000
+            "context": 320000
           }
         },
         "glm-5.3": {
           "modelID": "glm-5.4",
           "name": "GLM-5.4",
           "limit": {
-            "context": 1000000
+            "context": 320000
           }
         }
       }
@@ -39,7 +39,7 @@
         "deepseek-flash": {
           "name": "DeepSeek V4.1 Flash",
           "limit": {
-            "context": 1000000
+            "context": 320000
           }
         }
       }
@@ -88,8 +88,7 @@
   "model": "portal-deepseek/deepseek-flash",
   "default_agent": "build",
   "compaction": {
-    "auto": true,
-    "buffer": 500000
+    "auto": true
   },
   "instructions": [
     "/etc/opencode/portal.md",
