@@ -655,13 +655,22 @@ const canDictate = !!(navigator.mediaDevices?.getUserMedia && window.AudioWorkle
 let dictation = null;            // идущая запись
 let hearing = Promise.resolve(); // очередь распознавания: куски дописываются в поле по порядку
 let hearingCount = 0;
+let sendWhenHeard = false;       // человек нажал «Отправить» во время записи — отправляем, как только текст распознан
 
 function micState() {
   const btn = $('mic-btn');
   btn.setAttribute('aria-pressed', String(!!dictation));
   btn.setAttribute('aria-busy', String(!dictation && hearingCount > 0));
   btn.title = dictation ? 'Остановить запись' : 'Надиктовать';
-  $('input').placeholder = dictation ? 'Говорите…' : hearingCount ? 'Распознаю…' : 'Напишите задачу обычными словами…';
+  $('input').placeholder = dictation ? 'Говорите…' : hearingCount ? (sendWhenHeard ? 'Распознаю и отправлю…' : 'Распознаю…')
+    : 'Напишите задачу обычными словами…';
+}
+
+// Всё распознано — отправляем, если человек уже нажал «Отправить»
+function sendIfHeard() {
+  if (!sendWhenHeard || dictation || hearingCount) return;
+  sendWhenHeard = false;
+  send($('input').value);
 }
 
 function wav(chunks, length) {
@@ -686,17 +695,20 @@ function hear(chunks, length) {
       const r = await fetch('/api/dictate', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body });
       if (r.status === 401) return toLogin();
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) return toast(data.error || 'Не получилось распознать речь. Попробуйте ещё раз.');
-      if (!data.text) return toast('Не расслышал. Попробуйте ещё раз, ближе к микрофону.');
+      // Кусок не распознан — недосказанное не отправляем, человек решит сам
+      if (!r.ok) { sendWhenHeard = false; return toast(data.error || 'Не получилось распознать речь. Попробуйте ещё раз.'); }
+      if (!data.text) { sendWhenHeard = false; return toast('Не расслышал. Попробуйте ещё раз, ближе к микрофону.'); }
       const input = $('input');
       input.value = `${input.value.trimEnd()} ${data.text}`.trimStart();
       autosize();
       input.scrollTop = input.scrollHeight;
     } catch {
+      sendWhenHeard = false;
       toast('Нет связи с порталом — запись не распознана.');
     } finally {
       hearingCount--;
       micState();
+      sendIfHeard();
     }
   });
 }
@@ -723,12 +735,14 @@ function stopDictation() {
     hearingCount--;
     micState();
     $('input').focus();
+    sendIfHeard(); // запись была слишком короткой для распознавания — отправляем то, что уже в поле
   };
   rec.node.port.postMessage('end');
   setTimeout(rec.finish, 500);
 }
 
 async function startDictation() {
+  sendWhenHeard = false;
   const rec = { chunks: [], length: 0 };
   dictation = rec;
   micState();
@@ -771,9 +785,33 @@ function autosize() {
   input.style.height = `${Math.min(input.scrollHeight, 176)}px`;
 }
 
+// Поле после отправки пустеет. Голосовой ввод системы (диктовка macOS, клавиатуры iPhone и Android) продолжает слушать
+// и возвращает свой текст в очищенное поле, поэтому сначала снимаем с поля фокус — это его выключает — а если текст
+// всё же вернулся в первые секунды, убираем его ещё раз. На компьютере фокус сразу возвращаем, чтобы писать дальше.
+function clearSent(sent) {
+  const input = $('input');
+  const focused = document.activeElement === input;
+  if (focused) input.blur();
+  input.value = ''; autosize();
+  if (focused && matchMedia('(pointer: fine)').matches) setTimeout(() => input.focus(), 0);
+  if (!sent) return;
+  const until = Date.now() + 4000;
+  const strip = () => {
+    input.removeEventListener('input', strip);
+    if (Date.now() > until) return;
+    const now = input.value.trimStart();
+    if (!now.startsWith(sent)) return; // человек пишет новое
+    input.value = now.slice(sent.length).trimStart(); autosize();
+    input.addEventListener('input', strip);
+  };
+  input.addEventListener('input', strip);
+  setTimeout(() => input.removeEventListener('input', strip), 4000);
+}
+
 async function send(text) {
-  // Идёт запись или распознавание — текста в поле ещё нет: заканчиваем запись, отправит человек следующим нажатием
-  if (dictation || hearingCount) return stopDictation();
+  // Идёт запись или распознавание — текста в поле ещё нет: заканчиваем запись и отправляем, когда текст распознан
+  if (dictation || hearingCount) { sendWhenHeard = true; stopDictation(); return micState(); }
+  sendWhenHeard = false;
   text = String(text || '').trim();
   if ((state.shared && !canWriteShared()) || state.busy || (!text && !state.attachments.length)) return;
   const files = state.attachments.slice();
@@ -782,7 +820,7 @@ async function send(text) {
     : text;
   state.pendingUser = { text: full, count: state.messages.filter(m => m.type === 'user').length };
   state.attachments = []; renderAttachments();
-  $('input').value = ''; autosize();
+  clearSent(text);
   setBusy(true, 'Noos AI думает…');
   render(true);
   try {
