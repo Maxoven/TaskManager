@@ -96,7 +96,7 @@ module.exports = {
     memorySmallMb: num(process.env.SANDBOX_MEMORY_SMALL_MB, 1536),
     bigSlots: num(process.env.SANDBOX_BIG_SLOTS, 2),
     swapMb: num(process.env.SANDBOX_SWAP_MB, 1536),
-    cpus: num(process.env.SANDBOX_CPUS, 1.5),
+    cpus: num(process.env.SANDBOX_CPUS, 2.5), // потолок на одну среду; на сервере 3 ядра, остальное — шлюзу и сайтам
     maxActive: num(process.env.MAX_ACTIVE, 3),
     idleMinutes: num(process.env.IDLE_MINUTES, 30),
     screen: process.env.SANDBOX_SCREEN || '1280x800'

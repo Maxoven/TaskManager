@@ -46,6 +46,11 @@ async function listRunningDetailed() {
 
 // Сколько памяти дать среде, которая сейчас запускается: «большие» места — первым bigSlots работающим
 const memoryOf = (mb) => ({ Memory: mb * 1024 * 1024, MemorySwap: (mb + S.swapMb) * 1024 * 1024 });
+const NANO_CPUS = Math.round(S.cpus * 1e9);
+// Потолок ядер Docker меняет на лету: среды, созданные с прежним SANDBOX_CPUS, получают новый без пересоздания
+async function syncCpus(id, info) {
+  if (info.HostConfig.NanoCpus !== NANO_CPUS) await docker.getContainer(nameFor(id)).update({ NanoCpus: NANO_CPUS });
+}
 async function memoryForNext() {
   const running = await docker.listContainers({ filters: { label: ['aiportal.user'], status: ['running'] } });
   let big = 0;
@@ -98,7 +103,7 @@ async function create(user, memoryMb) {
       // Группа шлюза — только тем, кому подключены сайты: других файлов этой группы в среде нет
       ...(siteBinds(user.id).length && process.getgid ? { GroupAdd: [String(process.getgid())] } : {}),
       ...memoryOf(memoryMb),
-      NanoCpus: Math.round(S.cpus * 1e9),
+      NanoCpus: NANO_CPUS,
       PidsLimit: 2048,
       ShmSize: 512 * 1024 * 1024,
       CapDrop: ['ALL'],
@@ -155,6 +160,7 @@ async function ensureRunning(user) {
         await stop(id);
         info = await inspect(id);
       } else {
+        await syncCpus(id, info).catch(e => console.error(`[среда] u${id}: потолок ядер:`, e.message));
         cache.set(id, { ...ep, at: Date.now() });
         touch(id);
         return { state: 'running', endpoint: ep };
@@ -174,6 +180,7 @@ async function ensureRunning(user) {
       await run('sudo', [S.volumeHelper, 'ensure', String(id), String(S.diskGb)]);
       // Среда уже есть — выставляем ей память под свободное сейчас место (применится при запуске)
       if (info.HostConfig.Memory !== memoryOf(memoryMb).Memory) await docker.getContainer(nameFor(id)).update(memoryOf(memoryMb));
+      await syncCpus(id, info);
     }
     await docker.getContainer(nameFor(id)).start();
     info = await inspect(id);

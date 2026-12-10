@@ -226,7 +226,7 @@ ssh taskmanager 'cd ~/aiportal/gateway && node bin/sites.js journal'            
 `gigachat.txt` — «ключ авторизации» из личного кабинета GigaChat API, для юрлица ещё `GIGACHAT_SCOPE`).
 Необязательные: `MAX_ACTIVE` (сколько сред одновременно, по умолчанию 3), `IDLE_MINUTES` (30), `SANDBOX_MEMORY_MB` (2048, первым
 `SANDBOX_BIG_SLOTS` = 2 средам) и `SANDBOX_MEMORY_SMALL_MB` (1536, остальным), `MEMWATCH_TRIM_AT` (0.80), `MEMWATCH_RESTART_AT` (0.92), `MEMWATCH_MAX_TABS` (6),
-`SANDBOX_CPUS` (1.5), `SANDBOX_DISK_GB` (5, для новых людей), `MAX_UPLOAD_MB` (100), `EGRESS_SSH` (`user@host` зарубежного сервера;
+`SANDBOX_CPUS` (2.5 — потолок на одну среду; на сервере 3 ядра, среды делят их между собой, работающие среды получают новый потолок без перезапуска), `SANDBOX_DISK_GB` (5, для новых людей), `MAX_UPLOAD_MB` (100), `EGRESS_SSH` (`user@host` зарубежного сервера;
 не задан — все сайты напрямую), `EGRESS_FORCE_TUNNEL` / `EGRESS_FORCE_DIRECT` (домены через запятую: всегда через туннель / всегда напрямую).
 
 ## Полезное
