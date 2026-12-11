@@ -1,6 +1,7 @@
-// Поиск в интернете и чтение страниц для помощника: MCP-сервер «web» с инструментами search и read.
-// Страницы помощник читает сначала штатным webfetch OpenCode (напрямую, через прокси выхода, меньше секунды);
-// read через DeepSeek (6–17 с) — запасной: для сайтов, которые отказывают автоматическим запросам или собираются скриптами.
+// Поиск в интернете для помощника: MCP-сервер «web» с инструментом search.
+// Страницы помощник читает штатным webfetch OpenCode (напрямую, через прокси выхода, меньше секунды), а сайты, которые
+// собираются скриптами или не пускают роботов, открывает в браузере. Своего чтения страниц (read через Fetch API DeepSeek,
+// 5–17 с на страницу) больше нет: модели предпочитали его webfetch даже при прямом указании в инструкции.
 // Среда обращается к http://172.30.0.1:3210/mcp/web со своим токеном; шлюз ходит в Search API и Fetch API DeepSeek
 // тем же ключом, что и к модели (в среду ключ не попадает). Встроенный поиск DeepSeek в самой модели не подходит:
 // он не работает в одном запросе с другими инструментами, а у помощника они есть всегда.
@@ -8,7 +9,6 @@ const config = require('./config');
 
 const QUERY_MAX = 128;      // предел Search API
 const SNIPPET_MAX = 600;
-const PAGE_MAX = 40000;     // длиннее страницу обрезаем, чтобы не забить память модели
 const LIMIT = { calls: 120, perMs: 10 * 60 * 1000 }; // на человека: защита от помощника, который зациклился
 
 const TOOLS = [
@@ -18,7 +18,7 @@ const TOOLS = [
       + 'Use it for facts, news, prices, companies, laws, documentation — anything that may have changed or that you are not sure about. '
       + `Keep the query short (up to ${QUERY_MAX} characters), in the language the answer is likely written in. `
       + 'Operators work: site:example.com, -site:example.com, after:2026-01-01, before:2026-06-30. '
-      + 'To read a found page in full, use webfetch first; read is the fallback.',
+      + 'To read a found page in full, use webfetch; open it in the browser if webfetch gets an empty page or is refused.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -26,18 +26,6 @@ const TOOLS = [
         count: { type: 'integer', minimum: 1, maximum: 20, description: 'How many results to return (default 8)' }
       },
       required: ['query']
-    },
-    annotations: { readOnlyHint: true, openWorldHint: true }
-  },
-  {
-    name: 'read',
-    description: 'Fallback for webfetch: read one public web page through an outside reader (5–20 seconds) and get its text as Markdown. '
-      + 'Use it only when webfetch returned an empty page, was refused (403, 429) or timed out: it also reads pages built by scripts. '
-      + 'Does not work for pages behind a sign-in, for forms or for sites that need clicking — use the browser tools for those.',
-    inputSchema: {
-      type: 'object',
-      properties: { url: { type: 'string', description: 'Full address starting with http:// or https://' } },
-      required: ['url']
     },
     annotations: { readOnlyHint: true, openWorldHint: true }
   }
@@ -71,7 +59,6 @@ async function deepseek(tool, body) {
     const detail = String(data?.error?.message || '').replace(/\s*\(request_id:[^)]*\)/, '');
     const message = r.status === 402 ? 'Search is unavailable: the account balance is empty. Tell the user to contact the administrator.'
       : r.status === 429 ? 'Too many requests right now. Wait a few seconds and try again.'
-        : tool === 'fetch' ? `Could not read this page${detail ? ` (${detail})` : ''}. Try the browser tools or another source.`
           : `Search failed${detail ? ` (${detail})` : ''}.`;
     throw Object.assign(new ToolError(message), { status: r.status, detail });
   }
@@ -93,19 +80,7 @@ async function search(args) {
   }).join('\n\n');
 }
 
-async function read(args) {
-  let url;
-  try { url = new URL(String(args?.url || '').trim()); } catch { throw new ToolError('url must be a full address starting with http:// or https://'); }
-  if (!/^https?:$/.test(url.protocol)) throw new ToolError('url must start with http:// or https://');
-  const page = await deepseek('fetch', { url: url.href });
-  const content = String(page.content || '').trim();
-  if (!content) throw new ToolError('The page is empty or cannot be read this way. Try the browser tools.');
-  const cut = content.length > PAGE_MAX;
-  return `${page.title ? `# ${clip(page.title, 300)}\n` : ''}${url.href}\n\n${cut ? content.slice(0, PAGE_MAX) : content}`
-    + (cut ? `\n\n[The page is longer: shown the first ${PAGE_MAX} of ${content.length} characters.]` : '');
-}
-
-const RUN = { search, read };
+const RUN = { search };
 
 async function callTool(userId, params, log) {
   const run = RUN[params?.name];

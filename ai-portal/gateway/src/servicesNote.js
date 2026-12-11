@@ -36,7 +36,7 @@ function build({ mcp, names = {}, sites = [], mail = null }) {
   } else {
     no.push('Task Manager and work mail are not answering right now.');
   }
-  if (on('web')) yes.push('`web` — internet search; its `read` is the fallback when `webfetch` cannot read a page.');
+  if (on('web')) yes.push('`web` — internet search.');
   else no.push('Internet search (`web`) is not answering right now.');
   if (on('browser')) yes.push('`browser` — the cloud browser shown on «Экран Noos AI».');
   else no.push('The cloud browser is not answering right now.');
