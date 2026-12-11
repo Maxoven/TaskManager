@@ -60,6 +60,11 @@ const modelOfSession = (s) => MODELS.find(m => m.providerID === s?.model?.provid
 function savedModel() {
   try { return modelByKey(localStorage.getItem('aip_model')).key; } catch { return MODELS[0].key; }
 }
+// «Глубокое размышление»: обычно модель думает в начале ответа и на важных шагах, включённое — на каждом шаге и тщательнее.
+// Запоминается на этом устройстве и уходит с каждым сообщением заголовком X-Aiportal-Deep (шлюз: src/deepMode.js).
+// У GigaChat переключателя нет: размышлять по шагам он не умеет.
+let deepOn = (() => { try { return localStorage.getItem('aip_deep') === '1'; } catch { return false; } })();
+const canDeep = (model) => model.key !== 'giga';
 
 // ─── Состояние ──────────────────────────────────────────────────────────────
 const state = {
@@ -162,10 +167,10 @@ function onAsleep() {
 }
 
 // own — запрос к своему рабочему месту, даже когда открыт чужой разговор (список своих разговоров)
-async function oc(path, { method = 'GET', body, raw, full, own } = {}, retried = false) {
+async function oc(path, { method = 'GET', body, raw, full, own, headers } = {}, retried = false) {
   const r = await fetch(`${own ? '/api/oc' : ocBase()}${path}`, {
     method,
-    headers: body && !raw ? { 'Content-Type': 'application/json' } : undefined,
+    headers: { ...(body && !raw ? { 'Content-Type': 'application/json' } : {}), ...headers },
     body: body ? (raw ? body : JSON.stringify(body)) : undefined
   });
   if (r.status === 401) { toLogin(); throw new Error('Нужно войти'); }
@@ -173,7 +178,7 @@ async function oc(path, { method = 'GET', body, raw, full, own } = {}, retried =
     // Своё рабочее место уснуло, пока человек работал в чужом: будим его только по действию человека
     if (own && guest()) { if (Date.now() - lastAction >= ACTION_MS) throw new Error('Noos AI спит'); await start(true); }
     else await onAsleep();
-    return oc(path, { method, body, raw, full, own }, true);
+    return oc(path, { method, body, raw, full, own, headers }, true);
   }
   if (!r.ok) throw new Error(`Ошибка ${r.status}`);
   if (r.status === 204) return null;
@@ -593,8 +598,10 @@ function setBusy(on, status) {
 // ─── Выбор модели ───────────────────────────────────────────────────────────
 function renderModel() {
   const current = modelByKey(state.model);
-  $('model-btn').innerHTML = `<span>${current.short}<span class="model-name-long">${current.name.slice(current.short.length)}</span></span>${icon('chevron', 14)}`;
-  $('model-btn').setAttribute('aria-label', `Модель: ${current.name}. Сменить`);
+  const deep = deepOn && canDeep(current);
+  $('model-btn').innerHTML = `<span>${current.short}<span class="model-name-long">${current.name.slice(current.short.length)}</span></span>`
+    + `${deep ? '<span class="model-deep-mark">глубоко</span>' : ''}${icon('chevron', 14)}`;
+  $('model-btn').setAttribute('aria-label', `Модель: ${current.name}${deep ? ', глубокое размышление' : ''}. Сменить`);
   $('model-menu').replaceChildren(
     el('div', { className: 'model-menu-label', textContent: 'Кто отвечает' }),
     ...MODELS.map(m => el('button', {
@@ -604,7 +611,20 @@ function renderModel() {
     }, el('span', { className: 'model-option-text' },
       el('span', { className: 'model-option-name', textContent: m.name }),
       el('span', { className: `model-option-hint${state.emptyModels.has(m.key) ? ' model-option-spent' : ''}`,
-        textContent: state.emptyModels.has(m.key) ? 'Закончился оплаченный запас — пока не отвечает' : m.hint })))));
+        textContent: state.emptyModels.has(m.key) ? 'Закончился оплаченный запас — пока не отвечает' : m.hint })))),
+    canDeep(current) ? el('label', { className: 'model-deep' },
+      el('span', { className: 'model-option-text' },
+        el('span', { className: 'model-option-name', textContent: 'Глубокое размышление' }),
+        el('span', { className: 'model-option-hint', textContent: 'Для очень сложных задач: думает над каждым шагом, отвечает дольше' })),
+      el('input', { type: 'checkbox', className: 'switch', checked: deepOn, attrs: { role: 'switch' },
+        on: { change: (e) => setDeep(e.target.checked) } })) : null);
+}
+
+function setDeep(on) {
+  deepOn = on;
+  try { localStorage.setItem('aip_deep', on ? '1' : '0'); } catch { /* приватный режим */ }
+  renderModel();
+  $('model-menu').querySelector('.switch')?.focus();
 }
 
 // У каких моделей закончился оплаченный запас. Спрашиваем у шлюза, когда ответ не получился и когда человек открывает выбор модели
@@ -846,7 +866,9 @@ async function send(text) {
         session.model = wanted;
       }
     }
-    await oc(`/session/${state.currentId}/prompt`, { method: 'POST', body: { text: full } });
+    await oc(`/session/${state.currentId}/prompt`, {
+      method: 'POST', body: { text: full }, headers: { 'X-Aiportal-Deep': deepOn && canDeep(model) ? '1' : '0' }
+    });
     scheduleRefetch(600);
   } catch (e) {
     setBusy(false); state.pendingUser = null;

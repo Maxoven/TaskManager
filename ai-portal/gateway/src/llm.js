@@ -15,6 +15,7 @@ const { handleWebMcp } = require('./webMcp');
 const { handleSitesMcp } = require('./sitesMcp');
 const egress = require('./egress');
 const gigachat = require('./gigachat');
+const deepMode = require('./deepMode');
 
 const MAX_BODY = 30 * 1024 * 1024;
 const ALLOWED_PATHS = new Set(['chat/completions']);
@@ -95,16 +96,22 @@ function emptyProviders() {
 // думать — на первом шаге после сообщения человека (план), после ошибки инструмента и раз в thinkEvery шагов
 // (свериться, туда ли идёт работа); остальные шаги — без размышлений. Запросы без инструментов (названия разговоров,
 // сжатие истории) не трогаем. Если поставщик откажет в запросе с выключенными размышлениями, повторяем его как был
-// и час больше не переключаем у этого поставщика.
+// и час больше не переключаем у этого поставщика. Человек включил «Глубокое размышление» (deepMode.js) — модель думает
+// на каждом шаге, а к её инструкции добавляется DEEP_NOTE.
 const THINK_PROVIDERS = new Set(['deepseek', 'zai']);
 const TOOL_ERROR_RE = /\b(error|errors|failed|failure|exception|traceback|timed? ?out|not found|denied|refused|invalid)\b|ошибк|не удалось|не получилось|не найден/i;
 const NO_SWITCH_MS = 60 * 60 * 1000;
 const noSwitchUntil = new Map(); // поставщик → до какого времени не переключаем
 const partsText = (c) => typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => p?.text || '').join(' ') : '';
 
-function thinkingPlan(providerId, body) {
-  if (!config.llm.adaptiveThinking || !THINK_PROVIDERS.has(providerId)) return null;
+const DEEP_NOTE = '\n\nThe person switched on deep thinking for this task. Work thoroughly: compare several sources, '
+  + 'think through the options, check the result before you answer.';
+
+function thinkingPlan(providerId, body, deep = false) {
+  if (!THINK_PROVIDERS.has(providerId)) return null;
   if (body.thinking !== undefined || !Array.isArray(body.tools) || !body.tools.length || !Array.isArray(body.messages)) return null;
+  if (deep) return 'deep';
+  if (!config.llm.adaptiveThinking) return null;
   if ((noSwitchUntil.get(providerId) || 0) > Date.now()) return null;
   const msgs = body.messages;
   let start = msgs.length - 1;
@@ -117,6 +124,14 @@ function thinkingPlan(providerId, body) {
   if (results.some(m => TOOL_ERROR_RE.test(partsText(m.content).slice(0, 600)))) return 'error';
   if (steps % config.llm.thinkEvery === 0) return 'check';
   return 'fast';
+}
+
+// Указание работать тщательно — в конец инструкции модели (первое системное сообщение)
+function addDeepNote(messages) {
+  const sys = messages.find(m => m.role === 'system');
+  if (!sys) return void messages.unshift({ role: 'system', content: DEEP_NOTE.trim() });
+  if (typeof sys.content === 'string') sys.content += DEEP_NOTE;
+  else if (Array.isArray(sys.content)) sys.content.push({ type: 'text', text: DEEP_NOTE.trim() });
 }
 
 const bearer = (req) => verifyToken((req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
@@ -178,8 +193,9 @@ async function handle(req, res) {
     } finally { clearInterval(waiting); }
   }
 
-  const think = thinkingPlan(providerId, body);
+  const think = thinkingPlan(providerId, body, deepMode.isDeep(userId));
   if (think === 'fast') body.thinking = { type: 'disabled' };
+  if (think === 'deep') addDeepNote(body.messages);
   const ask = () => fetch(`${provider.base}/${apiPath}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.key}` },
