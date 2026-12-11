@@ -79,10 +79,32 @@ const NO_BALANCE_TEXT = 'У этой модели закончился опла�
 const emptySince = new Map(); // поставщик → когда он ответил, что запас кончился
 const isNoBalance = (status, text) => status === 402 || (status === 429 && NO_BALANCE_RE.test(text || ''));
 function noteBalance(providerId, empty) {
-  if (!empty) return void emptySince.delete(providerId);
+  if (!empty) { limitedUntil.delete(providerId); return void emptySince.delete(providerId); }
   if (!emptySince.has(providerId)) console.error(`[llm] у «${providerId}» закончился оплаченный запас — нужно пополнить баланс`);
   emptySince.set(providerId, Date.now());
 }
+
+// Лимит запросов тарифа на окно времени: Z.ai отвечает 429 с кодом 1308 «Usage limit reached for 5 hour. Your limit will
+// reset at 2026-12-11 03:17:29». Деньги есть, модель вернётся сама — страница говорит человеку, когда, и предлагает другую.
+// Время сброса Z.ai пишет по Пекину (UTC+8): по журналу окно открылось в 14:17 UTC, сброс назначен на «03:17».
+const LIMIT_RE = /usage limit reached|"code"\s*:\s*"?1308/i;
+const LIMIT_TEXT = 'У этой модели исчерпан лимит запросов по тарифу. Попросите человека выбрать другую модель рядом с полем ввода.';
+const limitedUntil = new Map(); // поставщик → { until: когда лимит снимется (мс, 0 — неизвестно), seen: когда узнали }
+const isLimit = (status, text) => status === 429 && LIMIT_RE.test(text || '');
+function noteLimit(providerId, text) {
+  const m = /reset at (\d{4}-\d\d-\d\d)[ T](\d\d:\d\d(?::\d\d)?)/i.exec(text || '');
+  const at = m ? Date.parse(`${m[1]}T${m[2]}+08:00`) : NaN;
+  const until = Number.isFinite(at) && at > Date.now() && at - Date.now() < 7 * 24 * 3600e3 ? at : 0;
+  if (!limitedUntil.has(providerId)) console.error(`[llm] у «${providerId}» исчерпан лимит тарифа до ${until ? new Date(until).toISOString() : '?'}`);
+  limitedUntil.set(providerId, { until, seen: Date.now() });
+}
+// Поставщик → время снятия лимита (0 — неизвестно). Без времени запись гаснет, как и запись о запасе, через NO_BALANCE_TTL
+function limitedProviders() {
+  const now = Date.now();
+  for (const [id, l] of limitedUntil) if (l.until ? now >= l.until : now - l.seen > NO_BALANCE_TTL) limitedUntil.delete(id);
+  return [...limitedUntil].map(([id, l]) => [id, l.until]);
+}
+
 function emptyProviders() {
   const now = Date.now();
   for (const [id, at] of emptySince) if (now - at > NO_BALANCE_TTL) emptySince.delete(id);
@@ -167,11 +189,14 @@ async function handle(req, res) {
   if (upstream.status >= 400) {
     const text = await upstream.text().catch(() => '');
     const empty = isNoBalance(upstream.status, text);
+    const limit = !empty && isLimit(upstream.status, text);
     if (empty) noteBalance(providerId, true);
+    if (limit) noteLimit(providerId, text);
     logUsage({ user: userId, provider: providerId, model: body.model, status: upstream.status, ms: Date.now() - started, ...effort,
       error: empty ? 'нет оплаченного запаса' : text.replace(/\s+/g, ' ').slice(0, 300) });
     // 402 вместо 429: агент не повторяет такой запрос по нескольку раз, и человек сразу видит причину
     if (empty) return send(res, 402, NO_BALANCE_TEXT);
+    if (limit) return send(res, 402, LIMIT_TEXT);
     res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/json' });
     return res.end(text);
   }
@@ -222,4 +247,4 @@ function startLlmProxy() {
   });
 }
 
-module.exports = { startLlmProxy, emptyProviders };
+module.exports = { startLlmProxy, emptyProviders, limitedProviders };

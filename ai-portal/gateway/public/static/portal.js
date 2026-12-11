@@ -79,6 +79,7 @@ const state = {
   live: { msgId: null, texts: new Map() },
   toolNames: new Map(),     // id вызова → имя инструмента (для подписи шага до завершения)
   asks: [],
+  limitedModels: new Map(), // ключ модели → когда снимется лимит запросов тарифа (мс, 0 — неизвестно)
   emptyModels: new Set(),   // ключи моделей, у которых закончился оплаченный запас
   attachments: [],
   expanded: new Set(),
@@ -563,9 +564,10 @@ function buildFeed() {
   const spent = failures.length && (!state.shared || canWriteShared()) && spentModel();
   if (spent) {
     const chosen = modelByKey(state.model);
-    failures.at(-1).textContent = `У модели ${spent.name} закончился оплаченный запас. `
-      + (chosen.key === spent.key ? `Выберите другую модель — кнопка «${chosen.short}» рядом с полем ввода — и повторите вопрос.` : `Теперь выбрана ${chosen.name} — повторите вопрос.`)
-      + ' Администратор уже занимается пополнением.';
+    const choose = chosen.key === spent.key ? `Выберите другую модель — кнопка «${chosen.short}» рядом с полем ввода — и повторите вопрос.` : `Теперь выбрана ${chosen.name} — повторите вопрос.`;
+    failures.at(-1).textContent = spent.limited
+      ? `У модели ${spent.name} исчерпан лимит запросов по тарифу${spent.until ? `, снова заработает ${resumeAt(spent.until)}` : ''}. ${choose}`
+      : `У модели ${spent.name} закончился оплаченный запас. ${choose} Администратор уже занимается пополнением.`;
     for (const extra of failures.slice(0, -1)) nodes.splice(nodes.indexOf(extra), 1);
   }
 
@@ -656,8 +658,10 @@ function renderModel() {
       on: { click: () => chooseModel(m.key) }
     }, el('span', { className: 'model-option-text' },
       el('span', { className: 'model-option-name', textContent: m.name }),
-      el('span', { className: `model-option-hint${state.emptyModels.has(m.key) ? ' model-option-spent' : ''}`,
-        textContent: state.emptyModels.has(m.key) ? 'Закончился оплаченный запас — пока не отвечает' : m.hint })))),
+      el('span', { className: `model-option-hint${state.emptyModels.has(m.key) || state.limitedModels.has(m.key) ? ' model-option-spent' : ''}`,
+        textContent: state.emptyModels.has(m.key) ? 'Закончился оплаченный запас — пока не отвечает'
+          : state.limitedModels.has(m.key) ? `Исчерпан лимит запросов${state.limitedModels.get(m.key) ? ` — заработает ${resumeAt(state.limitedModels.get(m.key))}` : ' — пока не отвечает'}`
+          : m.hint })))),
     canDeep(current) ? el('label', { className: 'model-deep' },
       el('span', { className: 'model-option-text' },
         el('span', { className: 'model-option-name', textContent: 'Глубокое размышление' }),
@@ -677,17 +681,31 @@ function setDeep(on) {
 // У каких моделей закончился оплаченный запас. Спрашиваем у шлюза, когда ответ не получился и когда человек открывает выбор модели
 async function loadModelState() {
   try {
-    const { empty } = await api('/api/models');
+    const { empty, limited } = await api('/api/models');
     const next = new Set(Array.isArray(empty) ? empty : []);
-    if (next.size === state.emptyModels.size && [...next].every(k => state.emptyModels.has(k))) return;
+    const nextLimited = new Map(Object.entries(limited && typeof limited === 'object' ? limited : {}).map(([k, v]) => [k, Number(v) || 0]));
+    const same = next.size === state.emptyModels.size && [...next].every(k => state.emptyModels.has(k))
+      && nextLimited.size === state.limitedModels.size && [...nextLimited].every(([k, v]) => state.limitedModels.get(k) === v);
+    if (same) return;
     state.emptyModels = next;
+    state.limitedModels = nextLimited;
     renderModel(); render();
   } catch { /* не узнали — покажем обычное сообщение */ }
 }
-// Модель, на которой шёл открытый разговор, если у неё сейчас нет запаса
+// Модель, на которой шёл открытый разговор, если у неё сейчас нет запаса или исчерпан лимит тарифа
 function spentModel() {
   const model = (!state.shared && modelOfSession(state.sessions.find(s => s.id === state.currentId))) || modelByKey(state.model);
+  if (state.limitedModels.has(model.key)) return { ...model, limited: true, until: state.limitedModels.get(model.key) };
   return state.emptyModels.has(model.key) ? model : null;
+}
+// Когда модель снова заработает: «около 22:17», «завтра около 03:17» или дата
+function resumeAt(ms) {
+  const d = new Date(ms), now = new Date();
+  const hm = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const tomorrow = new Date(now); tomorrow.setDate(now.getDate() + 1);
+  if (d.toDateString() === now.toDateString()) return `около ${hm}`;
+  if (d.toDateString() === tomorrow.toDateString()) return `завтра около ${hm}`;
+  return `около ${stamp(ms)}`;
 }
 
 function toggleModelMenu(open) {
