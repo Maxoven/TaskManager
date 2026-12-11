@@ -148,6 +148,10 @@ async function handle(req, res) {
 
   containers.touch(userId);
   const started = Date.now();
+  // Уровень по умолчанию — low, как на странице. OpenCode присылает запрос без уровня, когда у разговора вариант «default»:
+  // разговор начат на странице, открытой до появления уровней (вкладку не перезагружали, приложение на телефоне), а также
+  // подручные и заголовки. Без уровня GLM думает по-своему долго: шаг 30–45 с и 3–4 тыс. знаков размышлений вместо 3–10 с.
+  if (provider.adapter !== 'gigachat' && !body.reasoning_effort && body.thinking?.type !== 'disabled') body.reasoning_effort = 'low';
   // Уровень размышлений, который OpenCode поставил по варианту модели у разговора (low / high), — в журнал расхода
   const effort = body.thinking?.type === 'disabled' ? { effort: 'none' } : body.reasoning_effort ? { effort: body.reasoning_effort } : {};
   const ac = new AbortController();
