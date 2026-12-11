@@ -122,17 +122,24 @@ async function sync(id) {
   for (const sid of Object.keys(active?.data || {})) await put(ep, st, sid).catch(e => console.error(`[services] u${id}:`, e.message));
 }
 
-// Перед сообщением в разговор: поставить ему текущий список. Не держим сообщение дольше нескольких секунд.
+// Перед сообщением в разговор: поставить ему текущий список. Сообщение не держим дольше ATTACH_MS — даже если среда
+// только запустилась и первая сверка затянулась; тогда список придёт в разговор со следующей сверкой или сообщением.
+const ATTACH_MS = 5000;
 async function attach(id, sid) {
   id = Number(id);
-  try {
+  const work = (async () => {
     const st = stateOf(id);
     if (st.text === undefined) await sync(id);
     const ep = await containers.endpoint(id);
-    if (ep && st.text) await Promise.race([put(ep, st, sid), new Promise((_, no) => setTimeout(() => no(new Error('нет ответа за 5 с')), 5000))]);
+    if (ep && st.text) await put(ep, st, sid);
+  })();
+  let timer;
+  try {
+    await Promise.race([work, new Promise((_, no) => { timer = setTimeout(() => no(new Error(`нет ответа за ${ATTACH_MS / 1000} с`)), ATTACH_MS); })]);
   } catch (e) {
     console.error(`[services] u${id}: список подключённого в разговор:`, e.message);
-  }
+    work.catch(() => {}); // запоздавшая сверка доделается сама, без необработанной ошибки
+  } finally { clearTimeout(timer); }
 }
 
 async function tick() {

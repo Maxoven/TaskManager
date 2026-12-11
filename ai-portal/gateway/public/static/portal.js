@@ -621,7 +621,7 @@ function renderModel() {
         el('span', { className: 'model-option-name', textContent: 'Глубокое размышление' }),
         el('span', { className: 'model-option-hint', textContent: 'Для очень сложных задач: думает глубже, отвечает дольше' })),
       el('input', { type: 'checkbox', className: 'switch', checked: state.deep, attrs: { role: 'switch' },
-        on: { change: (e) => setDeep(e.target.checked) } })) : null);
+        on: { change: (e) => setDeep(e.target.checked) } })) : '');  // replaceChildren(null) вывел бы текст «null»
 }
 
 // Режим относится к открытому разговору и уходит в него со следующим сообщением (вместе с моделью, в send)
