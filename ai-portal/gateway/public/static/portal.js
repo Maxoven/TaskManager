@@ -239,6 +239,20 @@ function serviceCallLabel(call) {
   return 'Пользуюсь подключённым сервисом';
 }
 
+// Команда оболочки простыми словами — по тому, с чем она работает. Сайты команда правит прямо в /sites/<сайт>.
+const WRITES_RE = /\bsed\s+-i|(^|[^0-9&])>{1,2}\s*(?!\/dev\/null)[^&|\s]|\btee\b|\b(cp|mv|rm|mkdir|touch|patch|unzip|tar)\b|write_text|\.write\(|writeFileSync|open\([^)]*['"][wa]/;
+function shellLabel(command = '', workdir = '') {
+  const cmd = String(command || '');
+  const site = /\/sites\/([A-Za-z0-9._-]+)/.exec(`${workdir || ''} ${cmd}`)?.[1];
+  if (site) return WRITES_RE.test(cmd) ? `Правлю сайт ${site}` : `Смотрю сайт ${site}`;
+  const url = /https?:\/\/[^\s"'`)]+/.exec(cmd)?.[0];
+  if (/\b(curl|wget)\b/.test(cmd) && url && host(url)) return `Проверяю сайт ${host(url)}`;
+  if (/\b(pip3?|npm|npx|apt(-get)?)\s+(install|i)\b/.test(cmd)) return 'Устанавливаю нужное';
+  if (/\b(python3?|node)\b/.test(cmd)) return 'Обрабатываю данные';
+  if (/^\s*(cd\s+\S+\s*&&\s*)?(ls|find|cat|head|tail|grep|rg|wc|stat|du|tree|file|diff)\b/.test(cmd)) return 'Смотрю файлы';
+  return 'Выполняю команду';
+}
+
 function stepLabel(name, input = {}, metadata = {}) {
   switch (name) {
     case 'execute': {
@@ -255,7 +269,7 @@ function stepLabel(name, input = {}, metadata = {}) {
       if (/\bsites\./.test(code)) return 'Работаю с сайтом';
       return 'Пользуюсь подключённым сервисом';
     }
-    case 'shell': return 'Выполняю действие';
+    case 'shell': return shellLabel(input.command, input.workdir);
     case 'read': return base(input.path || input.filePath) ? `Читаю файл «${base(input.path || input.filePath)}»` : 'Читаю файл';
     case 'write': case 'edit': case 'patch': {
       const name = base(input.path || input.filePath);
