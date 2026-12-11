@@ -7,6 +7,7 @@ const http = require('http');
 const shares = require('./shares');
 const { notePrompt } = require('./sitesMcp');
 const sitesLive = require('./sitesLive');
+const servicesNote = require('./servicesNote');
 
 const ID = '[A-Za-z0-9_-]+';
 const MAX_PROMPT = 20 * 1024; // как у остальных запросов страницы к шлюзу
@@ -95,6 +96,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
   app.post(`/api/oc/session/:sid/prompt`, requireSession, async (req, res, next) => {
     notePrompt(uid(req), null); // пишет сам хозяин — навык «Сайты» знает, что последнее слово было его
     await sitesLive.beforePrompt(uid(req)).catch(e => console.error('[sites] версия перед сообщением:', e.message));
+    await servicesNote.attach(uid(req), req.params.sid);
     if (!shares.hasWriters(uid(req), req.params.sid)) return next();
     try {
       const ep = await containers.endpoint(req.session.uid);
@@ -143,6 +145,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
     const mark = authorMark(req.session.name || req.session.email, req.session.email);
     notePrompt(meta.ownerId, req.session.name || req.session.email); // навык «Сайты»: по слову гостя сайт не откатывается
     await sitesLive.beforePrompt(meta.ownerId).catch(e => console.error('[sites] версия перед сообщением:', e.message));
+    await servicesNote.attach(meta.ownerId, meta.sessionId);
     await relay(res, await ocFetch(ep, `/session/${meta.sessionId}/prompt`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: `${mark}\n${text}` })
     }));

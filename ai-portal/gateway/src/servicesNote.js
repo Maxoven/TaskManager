@@ -1,22 +1,25 @@
-// «Что подключено сейчас» — страница инструкции помощника, которую шлюз пишет сам.
+// «Что подключено сейчас» — часть инструкции помощника, которую шлюз ведёт сам.
 // Постоянная инструкция (portal.md) называет инструменты, но не знает, что есть у этого человека
 // в эту минуту: почту подключают и отключают, навык «Сайты» включает администратор, сервисы человек добавляет сам.
-// Раз в 20 секунд сверяем работающие среды и, если набор подключённого изменился, переписываем страницу
-// ~/.config/opencode/portal-connected.md (она стоит в instructions образа). Новые разговоры видят её сразу,
-// уже идущие — после перезагрузки настроек OpenCode; её делаем, когда помощник не занят ответом.
-// На страницу попадает только подключённое: пока человек входит в новый сервис, она не меняется и вход не сбивается.
+// Список — штатная запись инструкций OpenCode у разговора (PUT /api/experimental/session/:id/instructions/entries/
+// portal.connected): модель видит его в инструкции блоком <context key="portal.connected">, а изменение получает на
+// следующем шаге короткой пометкой, не трогая начало разговора (кэш у поставщика модели не сбрасывается).
+// Перед каждым сообщением (guestRoutes.js → attach) шлюз ставит разговору текущий список, если тот в разговоре другой.
+// Раз в 20 секунд сверяем работающие среды; изменился список — сразу обновляем его в разговорах, которые сейчас отвечают.
+// Подручные помощника (дочерние разговоры OpenCode) этого списка не видят: инструменты у них те же.
+// На список попадает только подключённое: пока человек входит в новый сервис, он не меняется.
 const config = require('./config');
 const containers = require('./containers');
 const services = require('./services');
 const access = require('./sitesAccess');
 const { taskmanagerTools } = require('./taskmanagerMcp');
 
-const FILE = '/home/user/.config/opencode/portal-connected.md';
+const KEY = 'portal.connected';
 const EVERY_MS = 20000;
 const MAIL_TTL_MS = 60000;            // как часто спрашиваем у Task Manager, есть ли у человека инструменты почты
-const SIGNIN_WAIT_MS = 10 * 60 * 1000; // столько не трогаем настройки, пока какой-то сервис ждёт входа
 
-const { oc, mcpList, writeFile, readJson, BUILTIN, CATALOG_BY_ID, NAMES_FILE } = services.inner;
+const { oc, mcpList, readJson, BUILTIN, CATALOG_BY_ID, NAMES_FILE } = services.inner;
+const entryPath = (sid) => `/api/experimental/session/${encodeURIComponent(sid)}/instructions/entries`;
 const one = (s, max = 120) => String(s || '').replace(/[\s`]+/g, ' ').trim().slice(0, max);
 const when = (iso) => new Date(iso).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 
@@ -33,7 +36,7 @@ function build({ mcp, names = {}, sites = [], mail = null }) {
   } else {
     no.push('Task Manager and work mail are not answering right now.');
   }
-  if (on('web')) yes.push('`web` — internet search and reading pages.');
+  if (on('web')) yes.push('`web` — internet search; its `read` is the fallback when `webfetch` cannot read a page.');
   else no.push('Internet search (`web`) is not answering right now.');
   if (on('browser')) yes.push('`browser` — the cloud browser shown on «Экран Noos AI».');
   else no.push('The cloud browser is not answering right now.');
@@ -66,7 +69,7 @@ function build({ mcp, names = {}, sites = [], mail = null }) {
   ].join('\n');
 }
 
-const state = new Map(); // человек → { text: что лежит в среде, dirty: с какого времени ждём перезагрузки настроек, mail, mailAt }
+const state = new Map(); // человек → { text: текущий список, sent: Map(разговор → что в нём стоит), mail, mailAt }
 let busy = false;
 
 async function mailOf(id, st) {
@@ -77,13 +80,31 @@ async function mailOf(id, st) {
   return st.mail;
 }
 
+const stateOf = (id) => {
+  if (!state.has(id)) state.set(id, { sent: new Map() });
+  return state.get(id);
+};
+
+// Поставить разговору текущий список, если в нём стоит другой. После перезапуска шлюза сначала спрашиваем, что стоит:
+// одинаковое значение не ставим повторно, иначе модель получит пометку «изменилось» без изменений.
+async function put(ep, st, sid) {
+  if (!st.text || st.sent.get(sid) === st.text) return;
+  if (!st.sent.has(sid)) {
+    const now = await oc(ep, 'GET', entryPath(sid));
+    const have = Array.isArray(now.data) ? now.data.find(e => e.key === KEY)?.value : undefined;
+    if (have === st.text) return void st.sent.set(sid, have);
+  }
+  const r = await oc(ep, 'PUT', `${entryPath(sid)}/${KEY}`, { value: st.text });
+  if (r.status >= 300) throw new Error(`запись списка в разговор: ${r.status}`);
+  st.sent.set(sid, st.text);
+}
+
 async function sync(id) {
   const ep = await containers.endpoint(id);
   if (!ep) return;
   const mcp = await mcpList(ep);
   if (!mcp.length || mcp.some(s => s.status?.status === 'pending')) return; // ещё подключается — решим на следующем круге
-  const st = state.get(id) || {};
-  state.set(id, st);
+  const st = stateOf(id);
   const custom = mcp.some(s => !BUILTIN.has(s.name) && !CATALOG_BY_ID.has(s.name));
   const text = build({
     mcp,
@@ -91,24 +112,27 @@ async function sync(id) {
     sites: access.grantsOf(id).map(g => ({ id: g.site, until: g.until })),
     mail: mcp.find(s => s.name === 'taskmanager')?.status?.status === 'connected' ? await mailOf(id, st) : null
   });
-  if (st.text === undefined) {
-    const now = await containers.exec(id, ['cat', FILE]).catch(() => null);
-    st.text = now && now.code === 0 ? now.stdout : '';
-  }
-  if (text !== st.text) {
-    await writeFile(ep, FILE, text);
-    st.text = text;
-    st.dirty = st.dirty || Date.now();
-    console.log(`[services] u${id}: список подключённого обновлён — ${mcp.filter(s => s.status?.status === 'connected').map(s => s.name).join(', ') || 'ничего'}`
-      + `${st.mail ? ', почта' : ''}`);
-  }
-  if (!st.dirty) return;
-  // Идущие разговоры держат прежнюю инструкцию до перезагрузки настроек. Не делаем её посреди ответа и посреди входа в сервис.
+  if (text === st.text) return;
+  const first = st.text === undefined;
+  st.text = text;
+  if (!first) console.log(`[services] u${id}: список подключённого обновлён — ${mcp.filter(s => s.status?.status === 'connected').map(s => s.name).join(', ') || 'ничего'}`
+    + `${st.mail ? ', почта' : ''}`);
+  // Разговоры, которые сейчас отвечают, получают новый список на следующем шаге; остальные — перед следующим сообщением
   const active = await oc(ep, 'GET', '/api/session/active').catch(() => null);
-  if (!active || (active.data && Object.keys(active.data).length)) return;
-  if (mcp.some(s => s.status?.status === 'needs_auth') && Date.now() - st.dirty < SIGNIN_WAIT_MS) return;
-  await oc(ep, 'POST', '/api/location/reload');
-  st.dirty = 0;
+  for (const sid of Object.keys(active?.data || {})) await put(ep, st, sid).catch(e => console.error(`[services] u${id}:`, e.message));
+}
+
+// Перед сообщением в разговор: поставить ему текущий список. Не держим сообщение дольше нескольких секунд.
+async function attach(id, sid) {
+  id = Number(id);
+  try {
+    const st = stateOf(id);
+    if (st.text === undefined) await sync(id);
+    const ep = await containers.endpoint(id);
+    if (ep && st.text) await Promise.race([put(ep, st, sid), new Promise((_, no) => setTimeout(() => no(new Error('нет ответа за 5 с')), 5000))]);
+  } catch (e) {
+    console.error(`[services] u${id}: список подключённого в разговор:`, e.message);
+  }
 }
 
 async function tick() {
@@ -137,4 +161,4 @@ function start() {
   setInterval(tick, EVERY_MS).unref();
 }
 
-module.exports = { start, tick, touch, build, FILE };
+module.exports = { start, tick, touch, attach, build, KEY };

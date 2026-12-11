@@ -61,12 +61,8 @@ one_line() { printf '%s' "$1" | tr -d '\r\n`' | cut -c1-200; }
   echo "E-mail: $(one_line "${AIPORTAL_USER_EMAIL:-}")"
 } > /tmp/aiportal-owner.md
 
-# Что подключено сейчас — третья страница инструкции; её ведёт шлюз (servicesNote.js). До первой сверки — заглушка.
-CONNECTED="$HOME/.config/opencode/portal-connected.md"
-if [ ! -s "$CONNECTED" ]; then
-  mkdir -p "$(dirname "$CONNECTED")"
-  printf '%s\n\n%s\n' '## What is connected right now' 'The list is being prepared.' > "$CONNECTED"
-fi
+# «Что подключено сейчас» шлюз теперь ставит разговорам записью инструкций OpenCode (servicesNote.js); прежний файл не нужен
+rm -f "$HOME/.config/opencode/portal-connected.md"
 
 cd "$HOME/workspace"
 exec opencode serve --hostname 0.0.0.0 --port 4096

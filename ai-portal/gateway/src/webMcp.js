@@ -1,4 +1,6 @@
 // Поиск в интернете и чтение страниц для помощника: MCP-сервер «web» с инструментами search и read.
+// Страницы помощник читает сначала штатным webfetch OpenCode (напрямую, через прокси выхода, меньше секунды);
+// read через DeepSeek (6–17 с) — запасной: для сайтов, которые отказывают автоматическим запросам или собираются скриптами.
 // Среда обращается к http://172.30.0.1:3210/mcp/web со своим токеном; шлюз ходит в Search API и Fetch API DeepSeek
 // тем же ключом, что и к модели (в среду ключ не попадает). Встроенный поиск DeepSeek в самой модели не подходит:
 // он не работает в одном запросе с другими инструментами, а у помощника они есть всегда.
@@ -16,7 +18,7 @@ const TOOLS = [
       + 'Use it for facts, news, prices, companies, laws, documentation — anything that may have changed or that you are not sure about. '
       + `Keep the query short (up to ${QUERY_MAX} characters), in the language the answer is likely written in. `
       + 'Operators work: site:example.com, -site:example.com, after:2026-01-01, before:2026-06-30. '
-      + 'To read a found page in full, call read with its address.',
+      + 'To read a found page in full, use webfetch first; read is the fallback.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -29,7 +31,8 @@ const TOOLS = [
   },
   {
     name: 'read',
-    description: 'Read one public web page by its address and get its text as Markdown. Fast and does not use the browser. '
+    description: 'Fallback for webfetch: read one public web page through an outside reader (5–20 seconds) and get its text as Markdown. '
+      + 'Use it only when webfetch returned an empty page, was refused (403, 429) or timed out: it also reads pages built by scripts. '
       + 'Does not work for pages behind a sign-in, for forms or for sites that need clicking — use the browser tools for those.',
     inputSchema: {
       type: 'object',

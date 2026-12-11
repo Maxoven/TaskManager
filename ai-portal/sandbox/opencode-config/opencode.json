@@ -92,8 +92,7 @@
   },
   "instructions": [
     "/etc/opencode/portal.md",
-    "/tmp/aiportal-owner.md",
-    "/home/user/.config/opencode/portal-connected.md"
+    "/tmp/aiportal-owner.md"
   ],
   "experimental": {
     "todo": true
