@@ -89,51 +89,6 @@ function emptyProviders() {
   return [...emptySince.keys()];
 }
 
-// ─── Размышления по шагам ───────────────────────────────────────────────────
-// OpenCode не передаёт моделям, сколько думать, и GLM с DeepSeek размышляют перед каждым шагом — даже когда шаг рутинный:
-// открыть следующую страницу, нажать кнопку, сохранить файл. Каждый шаг проходит через этот прокси, и он решает сам:
-// думать — на первом шаге после сообщения человека (план), после ошибки инструмента и раз в thinkEvery шагов
-// (свериться, туда ли идёт работа); остальные шаги — без размышлений. Запросы без инструментов (названия разговоров,
-// сжатие истории) не трогаем. Если поставщик откажет в запросе с выключенными размышлениями, повторяем его как был
-// и час больше не переключаем у этого поставщика. «Глубокое размышление» — вариант модели deep у разговора
-// (opencode.json): шаги такого разговора OpenCode шлёт с заголовком X-Aiportal-Deep: 1, и модель думает на каждом шаге,
-// а к её инструкции добавляется DEEP_NOTE.
-const THINK_PROVIDERS = new Set(['deepseek', 'zai']);
-const TOOL_ERROR_RE = /\b(error|errors|failed|failure|exception|traceback|timed? ?out|not found|denied|refused|invalid)\b|ошибк|не удалось|не получилось|не найден/i;
-const NO_SWITCH_MS = 60 * 60 * 1000;
-const noSwitchUntil = new Map(); // поставщик → до какого времени не переключаем
-const partsText = (c) => typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => p?.text || '').join(' ') : '';
-
-const DEEP_NOTE = '\n\nThe person switched on deep thinking for this task. Work thoroughly: compare several sources, '
-  + 'think through the options, check the result before you answer.';
-
-function thinkingPlan(providerId, body, deep = false) {
-  if (!THINK_PROVIDERS.has(providerId)) return null;
-  if (body.thinking !== undefined || !Array.isArray(body.tools) || !body.tools.length || !Array.isArray(body.messages)) return null;
-  if (deep) return 'deep';
-  if (!config.llm.adaptiveThinking) return null;
-  if ((noSwitchUntil.get(providerId) || 0) > Date.now()) return null;
-  const msgs = body.messages;
-  let start = msgs.length - 1;
-  while (start >= 0 && msgs[start].role !== 'user') start--;
-  const steps = msgs.slice(start + 1).filter(m => m.role === 'assistant').length;
-  if (steps === 0) return 'plan';
-  const results = [];
-  for (let i = msgs.length - 1; i > start && msgs[i].role === 'tool'; i--) results.push(msgs[i]);
-  if (!results.length) return 'plan';
-  if (results.some(m => TOOL_ERROR_RE.test(partsText(m.content).slice(0, 600)))) return 'error';
-  if (steps % config.llm.thinkEvery === 0) return 'check';
-  return 'fast';
-}
-
-// Указание работать тщательно — в конец инструкции модели (первое системное сообщение)
-function addDeepNote(messages) {
-  const sys = messages.find(m => m.role === 'system');
-  if (!sys) return void messages.unshift({ role: 'system', content: DEEP_NOTE.trim() });
-  if (typeof sys.content === 'string') sys.content += DEEP_NOTE;
-  else if (Array.isArray(sys.content)) sys.content.push({ type: 'text', text: DEEP_NOTE.trim() });
-}
-
 const bearer = (req) => verifyToken((req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
 
 async function handle(req, res) {
@@ -171,6 +126,8 @@ async function handle(req, res) {
 
   containers.touch(userId);
   const started = Date.now();
+  // Уровень размышлений, который OpenCode поставил по варианту модели у разговора (low / high), — в журнал расхода
+  const effort = body.thinking?.type === 'disabled' ? { effort: 'none' } : body.reasoning_effort ? { effort: body.reasoning_effort } : {};
   const ac = new AbortController();
   res.on('close', () => { if (!res.writableFinished) ac.abort(); });
 
@@ -193,40 +150,25 @@ async function handle(req, res) {
     } finally { clearInterval(waiting); }
   }
 
-  const think = thinkingPlan(providerId, body, req.headers['x-aiportal-deep'] === '1');
-  if (think === 'fast') body.thinking = { type: 'disabled' };
-  if (think === 'deep') addDeepNote(body.messages);
-  const ask = () => fetch(`${provider.base}/${apiPath}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.key}` },
-    body: JSON.stringify(body),
-    signal: ac.signal
-  });
   let upstream;
   try {
-    upstream = await ask();
-    if (think === 'fast' && upstream.status === 400) {
-      // Поставщик не принял выключенные размышления — повторяем запрос как был
-      const refusal = (await upstream.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
-      delete body.thinking;
-      upstream = await ask();
-      if (upstream.ok) {
-        noSwitchUntil.set(providerId, Date.now() + NO_SWITCH_MS);
-        console.error(`[llm] «${providerId}» не принимает выключенные размышления, час думает на каждом шаге: ${refusal}`);
-      }
-    }
+    upstream = await fetch(`${provider.base}/${apiPath}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.key}` },
+      body: JSON.stringify(body),
+      signal: ac.signal
+    });
   } catch (e) {
     logUsage({ user: userId, provider: providerId, model: body.model, error: e.message });
     return send(res, 502, `Модель недоступна: ${e.message}`);
   }
-  const thinkNote = think ? { think: think === 'fast' ? (body.thinking ? 'off' : 'refused') : think } : {};
 
   // Отказ поставщика короткий — читаем его целиком, чтобы понять причину
   if (upstream.status >= 400) {
     const text = await upstream.text().catch(() => '');
     const empty = isNoBalance(upstream.status, text);
     if (empty) noteBalance(providerId, true);
-    logUsage({ user: userId, provider: providerId, model: body.model, status: upstream.status, ms: Date.now() - started, ...thinkNote,
+    logUsage({ user: userId, provider: providerId, model: body.model, status: upstream.status, ms: Date.now() - started, ...effort,
       error: empty ? 'нет оплаченного запаса' : text.replace(/\s+/g, ' ').slice(0, 300) });
     // 402 вместо 429: агент не повторяет такой запрос по нескольку раз, и человек сразу видит причину
     if (empty) return send(res, 402, NO_BALANCE_TEXT);
@@ -251,7 +193,7 @@ async function handle(req, res) {
     res.end();
     const u = scan.usage || {};
     logUsage({
-      user: userId, provider: providerId, model: body.model, status: upstream.status, ms: Date.now() - started, ...thinkNote,
+      user: userId, provider: providerId, model: body.model, status: upstream.status, ms: Date.now() - started, ...effort,
       prompt_tokens: u.prompt_tokens, completion_tokens: u.completion_tokens,
       cached_tokens: u.prompt_cache_hit_tokens ?? u.prompt_tokens_details?.cached_tokens
     });
@@ -280,4 +222,4 @@ function startLlmProxy() {
   });
 }
 
-module.exports = { startLlmProxy, emptyProviders, thinkingPlan };
+module.exports = { startLlmProxy, emptyProviders };

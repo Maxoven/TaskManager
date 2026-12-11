@@ -39,10 +39,6 @@ module.exports = {
         key: process.env.GIGACHAT_AUTH_KEY, scope: process.env.GIGACHAT_SCOPE || 'GIGACHAT_API_PERS', models: ['GigaChat-3-Ultra']
       }
     },
-    // Размышления по шагам (llm.js): модель думает в начале ответа, после ошибки инструмента и раз в thinkEvery шагов,
-    // а рутинные шаги между инструментами идут без размышлений. ADAPTIVE_THINKING=0 — модели думают на каждом шаге, как раньше.
-    adaptiveThinking: process.env.ADAPTIVE_THINKING !== '0',
-    thinkEvery: num(process.env.THINK_EVERY, 4),
     usageLog: process.env.USAGE_LOG || require('path').join(__dirname, '..', 'data', 'usage.jsonl')
   },
 

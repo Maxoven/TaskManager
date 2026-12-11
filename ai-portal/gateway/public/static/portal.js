@@ -60,13 +60,12 @@ const modelOfSession = (s) => MODELS.find(m => m.providerID === s?.model?.provid
 function savedModel() {
   try { return modelByKey(localStorage.getItem('aip_model')).key; } catch { return MODELS[0].key; }
 }
-// «Глубокое размышление»: обычно модель думает в начале ответа и на важных шагах, включённое — на каждом шаге и тщательнее.
-// Это вариант модели deep в OpenCode (sandbox/opencode-config/opencode.json): он хранится у каждого разговора вместе
-// с моделью, и OpenCode шлёт с шагами такого разговора заголовок X-Aiportal-Deep, который читает прокси моделей.
-// Новый разговор начинается в обычном режиме. У GigaChat переключателя нет: размышлять по шагам он не умеет.
-const DEEP = 'deep';
+// «Глубокое размышление» — штатные уровни размышлений OpenCode (варианты модели): обычно разговор идёт на low,
+// переключатель ставит high. Уровень хранится у каждого разговора вместе с моделью; новый разговор начинается на low.
+// У GigaChat переключателя нет: уровней размышлений у него нет.
+const EFFORT = { normal: 'low', deep: 'high' };
 const canDeep = (model) => model.key !== 'giga';
-const isDeep = (session) => session?.model?.variant === DEEP;
+const isDeep = (session) => session?.model?.variant === EFFORT.deep;
 
 // ─── Состояние ──────────────────────────────────────────────────────────────
 const state = {
@@ -620,7 +619,7 @@ function renderModel() {
     canDeep(current) ? el('label', { className: 'model-deep' },
       el('span', { className: 'model-option-text' },
         el('span', { className: 'model-option-name', textContent: 'Глубокое размышление' }),
-        el('span', { className: 'model-option-hint', textContent: 'Для очень сложных задач: думает над каждым шагом, отвечает дольше' })),
+        el('span', { className: 'model-option-hint', textContent: 'Для очень сложных задач: думает глубже, отвечает дольше' })),
       el('input', { type: 'checkbox', className: 'switch', checked: state.deep, attrs: { role: 'switch' },
         on: { change: (e) => setDeep(e.target.checked) } })) : null);
 }
@@ -851,7 +850,8 @@ async function send(text) {
   render(true);
   try {
     const model = modelByKey(state.model);
-    const wanted = { id: model.id, providerID: model.providerID, ...(state.deep && canDeep(model) ? { variant: DEEP } : {}) };
+    const wanted = { id: model.id, providerID: model.providerID,
+      ...(canDeep(model) ? { variant: state.deep ? EFFORT.deep : EFFORT.normal } : {}) };
     if (state.shared) {
       // Чужой разговор: переходим в рабочее место автора (если оно спит — будим).
       // Модель там та, что стоит в разговоре; выбрал другую сам — переключаем разговор на неё перед отправкой
@@ -868,7 +868,7 @@ async function send(text) {
       // Модель сменили посреди разговора (или разговор начат на прежней версии модели) — переключаем его перед отправкой
       const session = state.sessions.find(x => x.id === state.currentId);
       if (session && (session.model?.id !== model.id || session.model?.providerID !== model.providerID
-        || isDeep(session) !== !!wanted.variant)) {
+        || (session.model?.variant || '') !== (wanted.variant || ''))) {
         await oc(`/session/${state.currentId}/model`, { method: 'POST', body: { model: wanted } });
         session.model = wanted;
       }

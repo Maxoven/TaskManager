@@ -15,30 +15,14 @@
           "name": "GLM-5.4",
           "limit": {
             "context": 320000
-          },
-          "variants": [
-            {
-              "id": "deep",
-              "headers": {
-                "X-Aiportal-Deep": "1"
-              }
-            }
-          ]
+          }
         },
         "glm-5.3": {
           "modelID": "glm-5.4",
           "name": "GLM-5.4",
           "limit": {
             "context": 320000
-          },
-          "variants": [
-            {
-              "id": "deep",
-              "headers": {
-                "X-Aiportal-Deep": "1"
-              }
-            }
-          ]
+          }
         }
       }
     },
@@ -56,15 +40,7 @@
           "name": "DeepSeek V4.1 Flash",
           "limit": {
             "context": 320000
-          },
-          "variants": [
-            {
-              "id": "deep",
-              "headers": {
-                "X-Aiportal-Deep": "1"
-              }
-            }
-          ]
+          }
         }
       }
     },
