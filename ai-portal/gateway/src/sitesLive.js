@@ -3,6 +3,8 @@
 //   - перед каждым сообщением человека, у которого подключены сайты (что изменилось с прошлого раза — мимо портала);
 //   - после ответа помощника: правки этого ответа — отдельная версия с его автором (сверка в sitesSync.js).
 // К любой из них можно вернуться инструментом rollback или командой bin/sites.js rollback.
+const fsp = require('fs/promises');
+const path = require('path');
 const containers = require('./containers');
 const store = require('./siteStore');
 const config = require('./config');
@@ -13,8 +15,32 @@ const busy = new Set(); // чьи помощники заняты ответом
 const byIds = (ids) => config.sites.list.filter(s => ids.includes(s.id));
 const idsOf = (text) => String(text || '').split(',').filter(Boolean);
 
+// Файлы, выложенные на сервер руками (scp, rsync), приходят закрытыми для группы (644/755), и помощник их править
+// не может. Перед каждым сообщением открываем на запись группе всё, что принадлежит шлюзу (это и есть такие файлы);
+// у папок — ещё setgid, чтобы новые файлы оставались в общей группе. Файлы помощника и так открыты.
+async function openUp(dir) {
+  const me = process.getuid();
+  const walk = async (d) => {
+    let entries;
+    try { entries = await fsp.readdir(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (e.isSymbolicLink()) continue;
+      const full = path.join(d, e.name);
+      const st = await fsp.lstat(full).catch(() => null);
+      if (!st) continue;
+      const want = e.isDirectory() ? st.mode | 0o2070 : st.mode | 0o060;
+      if (st.uid === me && (st.mode & 0o7777) !== (want & 0o7777)) {
+        await fsp.chmod(full, want & 0o7777).catch(err => console.error(`[sites] не открыл ${full}:`, err.message));
+      }
+      if (e.isDirectory()) await walk(full);
+    }
+  };
+  await walk(dir);
+}
+
 async function save(sites, as) {
   for (const site of sites) {
+    await openUp(site.dir);
     try {
       await store.locked(site, async () => {
         await store.checkpoint(site, as);
