@@ -2067,16 +2067,36 @@ function initStatic() {
     if (screenWanted()) connectScreen(); else disconnectScreen();
     if (!document.hidden && state.currentId) scheduleRefetch(0);
     if (!document.hidden) loadShares();
+    checkVersion();
   });
   for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, onAction, { capture: true, passive: true });
   for (const type of ['pointermove', 'wheel', 'touchmove']) document.addEventListener(type, () => { lastSeen = Date.now(); }, { capture: true, passive: true });
   // Пока человек что-то делает на странице, рабочее место не засыпает. Ушёл — перестаём его держать и отключаем экран помощника.
   setInterval(() => {
+    checkVersion();
     if (!document.hidden) loadShares(); // не поделились ли со мной чем-то новым (рабочее место это не будит)
     if (state.asleep) return;
     if (isPresent()) fetch(guest() ? `${sharedBase()}/ping` : '/api/ping', { method: 'POST', headers: { 'X-Portal-Wake': 'user' } }).catch(() => {});
     else if (rfb && !document.hidden) { screenPaused = true; disconnectScreen(); }
   }, 60000);
+}
+
+// Новая версия портала после выкладки: открытая вкладка и приложение на телефоне перезагружаются сами, как только это никому
+// не мешает — помощник не отвечает и не ждёт ответа на вопрос, в поле ввода пусто, ничего не приложено, человек не диктует.
+// Иначе пробуем при следующей проверке (раз в минуту и когда страницу снова открыли).
+const PAGE_V = new URL(import.meta.url).searchParams.get('v');
+let pageOutdated = false;
+const quietForReload = () => !state.busy && !state.pendingUser && !state.asks.length && !dictation
+  && !$('input').value.trim() && !state.attachments.length;
+async function checkVersion() {
+  if (!PAGE_V) return;
+  try {
+    if (!pageOutdated) {
+      const { v } = await (await fetch('/api/version', { cache: 'no-store' })).json();
+      pageOutdated = Boolean(v) && v !== PAGE_V;
+    }
+    if (pageOutdated && quietForReload()) location.reload();
+  } catch { /* шлюз перезапускается — проверим в следующий раз */ }
 }
 
 async function boot() {

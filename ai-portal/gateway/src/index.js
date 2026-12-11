@@ -125,6 +125,8 @@ app.use((req, res, next) => {
   next();
 });
 app.use('/static', express.static(path.join(PUBLIC, 'static'), { maxAge: 0 }));
+// Версия страниц: открытая страница сверяет её со своей и после выкладки перезагружается сама (portal.js, checkVersion)
+app.get('/api/version', (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json({ v: VERSION }); });
 
 const json = express.json({ limit: '20kb' });
 const requireSession = (req, res, next) => {
