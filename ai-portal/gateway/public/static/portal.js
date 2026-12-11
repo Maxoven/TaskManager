@@ -448,6 +448,22 @@ function splitAuthor(fullText) {
 }
 
 // Реплика человека: подпись (если она не моя) и сама реплика. mine — моя, только что отправленная
+// Время сообщения: сегодня — «14:05», вчера — «вчера, 14:05», раньше — «10 дек., 14:05» (с годом, если не этот).
+// Под сообщением человека — когда отправлено, под последним ответом помощника в обмене — когда закончен.
+function stamp(ms) {
+  const d = new Date(ms), now = new Date();
+  const hm = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return hm;
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return `вчера, ${hm}`;
+  const day = d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+  return `${day}, ${hm}`;
+}
+const timeNode = (ms, side) => el('time', {
+  className: `message-time message-time-${side}`, textContent: stamp(ms),
+  dateTime: new Date(ms).toISOString(), title: new Date(ms).toLocaleString('ru-RU')
+});
+
 function userNodes(fullText, mine = false) {
   const { other, text: body } = splitAuthor(fullText);
   const { text, files } = splitAttachments(body);
@@ -487,17 +503,28 @@ function buildFeed() {
   let steps = null;
   const flush = () => { if (steps) { nodes.push(stepsBlock(steps)); steps = null; } };
 
+  // Время ответа ставим под последним его текстом, когда обмен закончен: начался следующий вопрос или помощник свободен
+  let lastText = -1, answeredAt = 0;
+  const endTurn = () => {
+    if (lastText >= 0 && answeredAt) nodes.splice(lastText + 1, 0, timeNode(answeredAt, 'assistant'));
+    lastText = -1; answeredAt = 0;
+  };
+
   let failures = []; // сообщения о неудаче после последнего вопроса человека
   for (const m of state.messages) {
     if (m.type === 'user') {
       flush();
+      endTurn();
       failures = [];
       nodes.push(...userNodes(m.text));
+      if (Number(m.time?.created)) nodes.push(timeNode(Number(m.time.created), 'user'));
     } else if (m.type === 'assistant') {
+      answeredAt = Number(m.time?.completed || m.time?.created) || answeredAt;
       for (const part of m.content || []) {
         if (part.type === 'text' && part.text?.trim()) {
           flush();
           nodes.push(el('div', { className: 'message message-assistant md', html: renderMarkdown(part.text) }));
+          lastText = nodes.length - 1;
         } else if (part.type === 'tool') {
           const st = part.state || {};
           if (isInternalStep(part.name, st.input, st.metadata)) continue;
@@ -517,6 +544,7 @@ function buildFeed() {
     }
   }
   flush();
+  if (!state.busy) endTurn();
   // Последняя неудача случилась на модели, у которой кончился оплаченный запас, — говорим это прямо и советуем другую модель
   const spent = failures.length && (!state.shared || canWriteShared()) && spentModel();
   if (spent) {

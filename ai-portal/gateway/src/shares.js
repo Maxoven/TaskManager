@@ -121,11 +121,12 @@ function slimPart(part) {
 // В копии от метки автора «[[от: Имя | адрес]]» остаётся только имя: адрес нужен помощнику, читателям он ни к чему
 const AUTHOR_ADDRESS = /^(\[\[от: [^\]\n|]{1,80}) \| [^\]\n]{1,160}\]\]/;
 function slimMessage(m) {
-  if (m?.type === 'user') return { id: m.id, type: 'user', text: String(m.text || '').replace(AUTHOR_ADDRESS, '$1]]') };
+  const time = Number(m?.time?.completed || m?.time?.created) ? { time: { created: Number(m.time.completed || m.time.created) } } : {};
+  if (m?.type === 'user') return { id: m.id, type: 'user', text: String(m.text || '').replace(AUTHOR_ADDRESS, '$1]]'), ...time };
   if (m?.type === 'assistant') {
     const failed = m.finish === 'error' && m.error;
     return {
-      id: m.id, type: 'assistant', content: (m.content || []).map(slimPart).filter(Boolean),
+      id: m.id, type: 'assistant', content: (m.content || []).map(slimPart).filter(Boolean), ...time,
       ...(failed ? { finish: 'error', error: { type: String(m.error.type || '') } } : {})
     };
   }
