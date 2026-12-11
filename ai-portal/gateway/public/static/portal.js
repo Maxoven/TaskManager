@@ -61,10 +61,12 @@ function savedModel() {
   try { return modelByKey(localStorage.getItem('aip_model')).key; } catch { return MODELS[0].key; }
 }
 // «Глубокое размышление»: обычно модель думает в начале ответа и на важных шагах, включённое — на каждом шаге и тщательнее.
-// Запоминается на этом устройстве и уходит с каждым сообщением заголовком X-Aiportal-Deep (шлюз: src/deepMode.js).
-// У GigaChat переключателя нет: размышлять по шагам он не умеет.
-let deepOn = (() => { try { return localStorage.getItem('aip_deep') === '1'; } catch { return false; } })();
+// Это вариант модели deep в OpenCode (sandbox/opencode-config/opencode.json): он хранится у каждого разговора вместе
+// с моделью, и OpenCode шлёт с шагами такого разговора заголовок X-Aiportal-Deep, который читает прокси моделей.
+// Новый разговор начинается в обычном режиме. У GigaChat переключателя нет: размышлять по шагам он не умеет.
+const DEEP = 'deep';
 const canDeep = (model) => model.key !== 'giga';
+const isDeep = (session) => session?.model?.variant === DEEP;
 
 // ─── Состояние ──────────────────────────────────────────────────────────────
 const state = {
@@ -91,7 +93,8 @@ const state = {
   // canWrite — автор разрешил в нём писать; live — он открыт вживую из рабочего места автора (см. «Чужой разговор вживую»)
   shared: null,
   asleep: false,            // рабочее место уснуло от простоя; разбудит первое действие человека
-  model: savedModel()      // выбранная модель; у открытого разговора — та, что в нём
+  model: savedModel(),     // выбранная модель; у открытого разговора — та, что в нём
+  deep: false              // «Глубокое размышление» в открытом разговоре
 };
 
 // ─── Запросы ────────────────────────────────────────────────────────────────
@@ -167,10 +170,10 @@ function onAsleep() {
 }
 
 // own — запрос к своему рабочему месту, даже когда открыт чужой разговор (список своих разговоров)
-async function oc(path, { method = 'GET', body, raw, full, own, headers } = {}, retried = false) {
+async function oc(path, { method = 'GET', body, raw, full, own } = {}, retried = false) {
   const r = await fetch(`${own ? '/api/oc' : ocBase()}${path}`, {
     method,
-    headers: { ...(body && !raw ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    headers: body && !raw ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? (raw ? body : JSON.stringify(body)) : undefined
   });
   if (r.status === 401) { toLogin(); throw new Error('Нужно войти'); }
@@ -178,7 +181,7 @@ async function oc(path, { method = 'GET', body, raw, full, own, headers } = {}, 
     // Своё рабочее место уснуло, пока человек работал в чужом: будим его только по действию человека
     if (own && guest()) { if (Date.now() - lastAction >= ACTION_MS) throw new Error('Noos AI спит'); await start(true); }
     else await onAsleep();
-    return oc(path, { method, body, raw, full, own, headers }, true);
+    return oc(path, { method, body, raw, full, own }, true);
   }
   if (!r.ok) throw new Error(`Ошибка ${r.status}`);
   if (r.status === 204) return null;
@@ -346,7 +349,7 @@ function resetTurn() {
 function newChat() {
   closeShared();
   state.currentId = null; state.busy = false;
-  state.model = savedModel();
+  state.model = savedModel(); state.deep = false;
   renderModel();
   resetTurn();
   if (state.panel.open && state.panel.tab === 'files') loadFiles();
@@ -357,7 +360,9 @@ function newChat() {
 async function openSession(id) {
   closeShared();
   state.currentId = id; state.busy = false;
-  state.model = (modelOfSession(state.sessions.find(x => x.id === id)) || modelByKey(savedModel())).key;
+  const session = state.sessions.find(x => x.id === id);
+  state.model = (modelOfSession(session) || modelByKey(savedModel())).key;
+  state.deep = isDeep(session);
   renderModel();
   resetTurn();
   if (state.panel.open && state.panel.tab === 'files') loadFiles();
@@ -598,7 +603,7 @@ function setBusy(on, status) {
 // ─── Выбор модели ───────────────────────────────────────────────────────────
 function renderModel() {
   const current = modelByKey(state.model);
-  const deep = deepOn && canDeep(current);
+  const deep = state.deep && canDeep(current);
   $('model-btn').innerHTML = `<span>${current.short}<span class="model-name-long">${current.name.slice(current.short.length)}</span></span>`
     + `${deep ? '<span class="model-deep-mark">глубоко</span>' : ''}${icon('chevron', 14)}`;
   $('model-btn').setAttribute('aria-label', `Модель: ${current.name}${deep ? ', глубокое размышление' : ''}. Сменить`);
@@ -616,13 +621,14 @@ function renderModel() {
       el('span', { className: 'model-option-text' },
         el('span', { className: 'model-option-name', textContent: 'Глубокое размышление' }),
         el('span', { className: 'model-option-hint', textContent: 'Для очень сложных задач: думает над каждым шагом, отвечает дольше' })),
-      el('input', { type: 'checkbox', className: 'switch', checked: deepOn, attrs: { role: 'switch' },
+      el('input', { type: 'checkbox', className: 'switch', checked: state.deep, attrs: { role: 'switch' },
         on: { change: (e) => setDeep(e.target.checked) } })) : null);
 }
 
+// Режим относится к открытому разговору и уходит в него со следующим сообщением (вместе с моделью, в send)
 function setDeep(on) {
-  deepOn = on;
-  try { localStorage.setItem('aip_deep', on ? '1' : '0'); } catch { /* приватный режим */ }
+  state.deep = on;
+  if (state.shared) state.shared.picked = true;
   renderModel();
   $('model-menu').querySelector('.switch')?.focus();
 }
@@ -845,7 +851,7 @@ async function send(text) {
   render(true);
   try {
     const model = modelByKey(state.model);
-    const wanted = { id: model.id, providerID: model.providerID };
+    const wanted = { id: model.id, providerID: model.providerID, ...(state.deep && canDeep(model) ? { variant: DEEP } : {}) };
     if (state.shared) {
       // Чужой разговор: переходим в рабочее место автора (если оно спит — будим).
       // Модель там та, что стоит в разговоре; выбрал другую сам — переключаем разговор на неё перед отправкой
@@ -861,14 +867,13 @@ async function send(text) {
     } else {
       // Модель сменили посреди разговора (или разговор начат на прежней версии модели) — переключаем его перед отправкой
       const session = state.sessions.find(x => x.id === state.currentId);
-      if (session && (session.model?.id !== model.id || session.model?.providerID !== model.providerID)) {
+      if (session && (session.model?.id !== model.id || session.model?.providerID !== model.providerID
+        || isDeep(session) !== !!wanted.variant)) {
         await oc(`/session/${state.currentId}/model`, { method: 'POST', body: { model: wanted } });
         session.model = wanted;
       }
     }
-    await oc(`/session/${state.currentId}/prompt`, {
-      method: 'POST', body: { text: full }, headers: { 'X-Aiportal-Deep': deepOn && canDeep(model) ? '1' : '0' }
-    });
+    await oc(`/session/${state.currentId}/prompt`, { method: 'POST', body: { text: full } });
     scheduleRefetch(600);
   } catch (e) {
     setBusy(false); state.pendingUser = null;
@@ -1348,8 +1353,8 @@ function closeShared() {
 function showSharedModel(session) {
   const model = modelOfSession(session);
   if (state.shared && model) state.shared.outdated = session.model.id !== model.id; // разговор начат на прежней версии модели
-  if (!model || state.shared?.picked || state.model === model.key) return;
-  state.model = model.key;
+  if (!model || state.shared?.picked || (state.model === model.key && state.deep === isDeep(session))) return;
+  state.model = model.key; state.deep = isDeep(session);
   renderModel();
 }
 

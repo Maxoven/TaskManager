@@ -15,7 +15,6 @@ const { handleWebMcp } = require('./webMcp');
 const { handleSitesMcp } = require('./sitesMcp');
 const egress = require('./egress');
 const gigachat = require('./gigachat');
-const deepMode = require('./deepMode');
 
 const MAX_BODY = 30 * 1024 * 1024;
 const ALLOWED_PATHS = new Set(['chat/completions']);
@@ -96,8 +95,9 @@ function emptyProviders() {
 // думать — на первом шаге после сообщения человека (план), после ошибки инструмента и раз в thinkEvery шагов
 // (свериться, туда ли идёт работа); остальные шаги — без размышлений. Запросы без инструментов (названия разговоров,
 // сжатие истории) не трогаем. Если поставщик откажет в запросе с выключенными размышлениями, повторяем его как был
-// и час больше не переключаем у этого поставщика. Человек включил «Глубокое размышление» (deepMode.js) — модель думает
-// на каждом шаге, а к её инструкции добавляется DEEP_NOTE.
+// и час больше не переключаем у этого поставщика. «Глубокое размышление» — вариант модели deep у разговора
+// (opencode.json): шаги такого разговора OpenCode шлёт с заголовком X-Aiportal-Deep: 1, и модель думает на каждом шаге,
+// а к её инструкции добавляется DEEP_NOTE.
 const THINK_PROVIDERS = new Set(['deepseek', 'zai']);
 const TOOL_ERROR_RE = /\b(error|errors|failed|failure|exception|traceback|timed? ?out|not found|denied|refused|invalid)\b|ошибк|не удалось|не получилось|не найден/i;
 const NO_SWITCH_MS = 60 * 60 * 1000;
@@ -193,7 +193,7 @@ async function handle(req, res) {
     } finally { clearInterval(waiting); }
   }
 
-  const think = thinkingPlan(providerId, body, deepMode.isDeep(userId));
+  const think = thinkingPlan(providerId, body, req.headers['x-aiportal-deep'] === '1');
   if (think === 'fast') body.thinking = { type: 'disabled' };
   if (think === 'deep') addDeepNote(body.messages);
   const ask = () => fetch(`${provider.base}/${apiPath}`, {
