@@ -52,7 +52,7 @@ function el(tag, props = {}, ...children) {
 // Подручные помощника всегда работают на DeepSeek. was — прежние имена модели: по ним узнаём старые разговоры.
 const MODELS = [
   { key: 'deepseek', id: 'deepseek-flash', providerID: 'portal-deepseek', name: 'DeepSeek Flash', short: 'DeepSeek', hint: 'Быстрый. Для повседневных задач' },
-  { key: 'glm', id: 'glm-5.4', providerID: 'portal-glm', name: 'GLM-5.4', was: ['glm-5.3'], short: 'GLM', hint: 'Умнее. Для сложных задач и документов' },
+  { key: 'glm', id: 'glm-5.4', providerID: 'portal-glm', name: 'GLM-5.4', was: ['glm-5.3'], short: 'GLM', hint: 'Для документов и точных фактов' },
   { key: 'giga', id: 'GigaChat-3-Ultra', providerID: 'portal-giga', name: 'GigaChat 3 Ultra', short: 'GigaChat', hint: 'Хорошо работает с русским языком. Умеет рисовать картинки' }
 ];
 const modelByKey = (key) => MODELS.find(m => m.key === key) || MODELS[0];
