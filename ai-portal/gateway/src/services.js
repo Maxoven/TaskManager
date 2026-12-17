@@ -99,14 +99,31 @@ function stateOf(entry) {
   return entry ? 'failed' : 'off';
 }
 
+// MCP-серверы Google отвечают на подключение и список инструментов без входа (вход нужен только для вызова
+// инструмента), поэтому OpenCode считает их подключёнными и сам вход не просит. Вошёл ли человек, видно по
+// сохранённому входу у интеграции сервиса: пока его нет, сервис Google для нас ещё «войти».
+async function signedIn(ep, integrationID) {
+  if (!integrationID) return false;
+  const r = await oc(ep, 'GET', `/api/integration/${integrationID}`);
+  return (r.data?.connections || []).length > 0;
+}
+
+async function googleState(ep, entry) {
+  const state = stateOf(entry);
+  if (state !== 'connected') return state;
+  return (await signedIn(ep, entry.integrationID)) ? 'connected' : 'signin';
+}
+
 async function list(userId, ep) {
   const [live, names] = await Promise.all([mcpList(ep), readJson(userId, NAMES_FILE).catch(() => ({}))]);
   const liveByName = new Map(live.map(s => [s.name, s]));
   const googleReady = !!config.google.clientId;
-  const services = CATALOG.map(s => ({
+  const services = await Promise.all(CATALOG.map(async s => ({
     id: s.id, name: s.name, about: s.about,
-    state: s.google && !googleReady ? 'soon' : stateOf(liveByName.get(s.id))
-  }));
+    state: s.google && !googleReady ? 'soon'
+      : s.google ? await googleState(ep, liveByName.get(s.id)).catch(() => stateOf(liveByName.get(s.id)))
+        : stateOf(liveByName.get(s.id))
+  })));
   for (const s of live) {
     if (BUILTIN.has(s.name) || byId.has(s.name)) continue;
     services.push({ id: s.name, name: names[s.name]?.name || s.name, about: 'Добавлен вручную', state: stateOf(s), custom: true });
@@ -118,8 +135,10 @@ function serverConfig(def) {
   if (!def.google) return { type: 'remote', url: def.url };
   const { clientId, clientSecret } = config.google;
   if (!clientId) throw new ServiceError('Этот сервис ещё не настроен администратором.');
-  const oauth = { clientId, scope: def.scopes.map(s => G + s).join(' ') };
-  if (clientSecret) oauth.clientSecret = clientSecret;
+  // Описание настроек OpenCode 2.4 называет поля clientId/clientSecret, а вход читает client_id/client_secret:
+  // без них OpenCode пробует регистрировать клиента сам, а Google этого не умеет. Пишем оба варианта.
+  const oauth = { clientId, client_id: clientId, scope: def.scopes.map(s => G + s).join(' ') };
+  if (clientSecret) Object.assign(oauth, { clientSecret, client_secret: clientSecret });
   return { type: 'remote', url: def.url, oauth };
 }
 
@@ -178,7 +197,7 @@ async function connect(userId, ep, id, custom) {
   }
   if (!entry) throw new ServiceError('Сервис не найден.', 404);
 
-  const state = stateOf(entry);
+  const state = byId.get(id)?.google ? await googleState(ep, entry) : stateOf(entry);
   if (state === 'connected') return { state: 'connected' };
   if (state === 'signin') return beginSignin(userId, ep, entry);
   if (state === 'pending') return { state: 'pending' };
@@ -237,5 +256,5 @@ async function refreshTaskmanager(ep) {
 
 module.exports = {
   list, connect, disconnect, attemptStatus, cancelAttempt, refreshTaskmanager, setBuiltin, ServiceError, ID_RE,
-  inner: { oc, mcpList, writeFile, readJson, BUILTIN, CATALOG_BY_ID: byId, NAMES_FILE } // для servicesNote.js
+  inner: { oc, mcpList, writeFile, readJson, signedIn, BUILTIN, CATALOG_BY_ID: byId, NAMES_FILE } // для servicesNote.js
 };

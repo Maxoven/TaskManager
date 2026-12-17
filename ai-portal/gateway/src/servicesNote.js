@@ -18,7 +18,7 @@ const KEY = 'portal.connected';
 const EVERY_MS = 20000;
 const MAIL_TTL_MS = 60000;            // как часто спрашиваем у Task Manager, есть ли у человека инструменты почты
 
-const { oc, mcpList, readJson, BUILTIN, CATALOG_BY_ID, NAMES_FILE } = services.inner;
+const { oc, mcpList, readJson, signedIn, BUILTIN, CATALOG_BY_ID, NAMES_FILE } = services.inner;
 const entryPath = (sid) => `/api/experimental/session/${encodeURIComponent(sid)}/instructions/entries`;
 const one = (s, max = 120) => String(s || '').replace(/[\s`]+/g, ' ').trim().slice(0, max);
 const when = (iso) => new Date(iso).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
@@ -49,8 +49,9 @@ function build({ mcp, names = {}, sites = [], mail = null }) {
   }
 
   for (const s of mcp) {
-    if (BUILTIN.has(s.name) || s.status?.status !== 'connected') continue;
     const known = CATALOG_BY_ID.get(s.name);
+    if (known?.google && s.status?.status === 'needs_auth') no.push(`${known.name} — added, but the user has not signed in yet: «Сервисы» → «Войти».`);
+    if (BUILTIN.has(s.name) || s.status?.status !== 'connected') continue;
     yes.push(`\`${s.name}\` — ${known ? `${known.name}: ${known.about}` : `«${one(names[s.name]?.name || s.name, 60)}», added by the user`}.`);
   }
   no.push('Other services — the user adds them with the «Сервисы» button.');
@@ -102,7 +103,10 @@ async function put(ep, st, sid) {
 async function sync(id) {
   const ep = await containers.endpoint(id);
   if (!ep) return;
-  const mcp = await mcpList(ep);
+  // Сервис Google без сохранённого входа отвечает, но работать не даст (см. services.js, signedIn) — для помощника он не подключён
+  const mcp = await Promise.all((await mcpList(ep)).map(async s =>
+    CATALOG_BY_ID.get(s.name)?.google && s.status?.status === 'connected' && !(await signedIn(ep, s.integrationID).catch(() => true))
+      ? { ...s, status: { status: 'needs_auth' } } : s));
   if (!mcp.length || mcp.some(s => s.status?.status === 'pending')) return; // ещё подключается — решим на следующем круге
   const st = stateOf(id);
   const custom = mcp.some(s => !BUILTIN.has(s.name) && !CATALOG_BY_ID.has(s.name));
