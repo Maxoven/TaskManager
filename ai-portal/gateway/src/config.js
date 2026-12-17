@@ -49,7 +49,9 @@ module.exports = {
     sshKey: process.env.EGRESS_SSH_KEY || require('path').join(require('os').homedir(), '.ssh', 'aiportal_tunnel'),
     socksPort: num(process.env.EGRESS_SOCKS_PORT, 1081),
     // Всегда через туннель и по имени (внутри России у них свои, замедленные адреса) / всегда напрямую
-    forceTunnel: (process.env.EGRESS_FORCE_TUNNEL || 'youtube.com,youtu.be,googlevideo.com,ytimg.com,ggpht.com,youtube-nocookie.com').split(',').map(s => s.trim()).filter(Boolean),
+    // Google тоже: вход и MCP-серверы Gmail, Календаря и Диска (из России адреса Google частью замедлены или закрыты)
+    forceTunnel: (process.env.EGRESS_FORCE_TUNNEL || 'youtube.com,youtu.be,googlevideo.com,ytimg.com,ggpht.com,youtube-nocookie.com,' +
+      'google.com,googleapis.com,gstatic.com,googleusercontent.com,gmail.com').split(',').map(s => s.trim()).filter(Boolean),
     forceDirect: (process.env.EGRESS_FORCE_DIRECT || '').split(',').map(s => s.trim()).filter(Boolean)
   },
 

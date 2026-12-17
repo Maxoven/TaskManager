@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Конфиденциальность — Noos AI</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/tokens.css?v=__V__">
+  <style>
+    body { margin: 0; background: var(--color-bg); color: var(--color-text); font-family: var(--font-sans, system-ui, sans-serif); line-height: 1.6; }
+    main { max-width: 720px; margin: 0 auto; padding: 48px 20px 64px; }
+    h1 { font-size: 28px; margin: 0 0 8px; }
+    h2 { font-size: 18px; margin: 32px 0 8px; }
+    p, li { color: var(--color-text); }
+    .muted { color: var(--color-text-muted); }
+    a { color: var(--color-primary, inherit); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Политика конфиденциальности Noos AI</h1>
+  <p class="muted">Действует с 17 декабря 2026 года.</p>
+
+  <p>Noos AI (ai.ecoestate.tv) — рабочий ИИ-помощник для сотрудников. Войти в него можно только с учётной записью Task Manager.
+  Здесь описано, что происходит с данными, когда человек подключает к помощнику свои сервисы, в том числе Gmail, Google Календарь и Google Диск.</p>
+
+  <h2>Что мы получаем от Google</h2>
+  <p>Только то, что человек сам разрешил на странице входа Google:</p>
+  <ul>
+    <li>Gmail — читать письма и готовить черновики и письма;</li>
+    <li>Google Календарь — смотреть календари, занятость и события, создавать и менять события;</li>
+    <li>Google Диск — искать и читать файлы, работать с файлами, созданными помощником.</li>
+  </ul>
+
+  <h2>Как это используется</h2>
+  <ul>
+    <li>Помощник обращается к сервисам Google только по просьбе самого человека и только чтобы выполнить эту просьбу.</li>
+    <li>Чтобы ответить, помощник передаёт нужные фрагменты (например, текст найденного письма) языковой модели, которая готовит ответ.
+      Эти данные не используются для обучения моделей портала, рекламы или чего-либо, кроме ответа человеку.</li>
+    <li>Письмо отправляется, а событие или файл удаляется только после явного подтверждения человека.</li>
+    <li>Мы не продаём данные, не передаём их третьим лицам и не показываем другим сотрудникам или администратору.</li>
+  </ul>
+  <p>Использование данных, полученных через API Google, соответствует
+    <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener">Google API Services User Data Policy</a>,
+    включая требования Limited Use.</p>
+
+  <h2>Где хранится доступ</h2>
+  <p>Ключ доступа к Google хранится только в личной изолированной среде этого человека на сервере портала. Пользоваться им может только его помощник.</p>
+
+  <h2>Как отключить</h2>
+  <ul>
+    <li>В Noos AI: «Сервисы» → нужный сервис → «Отключить». Ключ доступа удаляется сразу.</li>
+    <li>В Google: <a href="https://myaccount.google.com/permissions" rel="noopener">myaccount.google.com/permissions</a> → Noos AI → «Удалить доступ».</li>
+  </ul>
+  <p>Если человек перестаёт пользоваться порталом, его среда со всеми ключами удаляется вместе с учётной записью.</p>
+
+  <h2>Вопросы</h2>
+  <p>По вопросам о данных обращайтесь к администратору портала. Адрес для связи указан на странице входа Google рядом с названием Noos AI.</p>
+</main>
+</body>
+</html>

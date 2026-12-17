@@ -24,7 +24,8 @@ DeepSeek Flash, GLM-5.4 или GigaChat 3 Ultra. Режимов, термина�
 Остальные сервисы (`gateway/src/services.js`, список `CATALOG`) подключаются кнопкой «Подключить»: шлюз добавляет MCP-сервер
 в настройки OpenCode человека, получает у OpenCode адрес страницы входа и открывает её в облачном браузере; человек входит
 на «Экране Noos AI», обратный адрес (127.0.0.1 внутри среды) ловит сам OpenCode. «Добавить другой сервис» — любой MCP по адресу,
-с ключом или со входом. Сервисы Google (Gmail, Календарь, Диск) показаны как «Скоро»: им нужен свой OAuth-клиент Google.
+с ключом или со входом. Сервисы Google (Gmail, Календарь, Диск) — официальные MCP-серверы Google; они ходят через туннель
+во Франкфурт и подключаются, когда в `gateway/.env` задан свой OAuth-клиент Google (см. «Сервисы Google» ниже), до этого показаны как «Скоро».
 Через зарубежный туннель доступны и сервисы, закрытые для России (Notion, GitHub, Miro, Zapier) — в каталог они пока не добавлены.
 
 ## Как устроено
@@ -273,7 +274,26 @@ ssh taskmanager 'cd ~/aiportal/gateway && node bin/sites.js journal'            
 Необязательные: `MAX_ACTIVE` (сколько сред одновременно, по умолчанию 3), `IDLE_MINUTES` (30), `SANDBOX_MEMORY_MB` (2048, первым
 `SANDBOX_BIG_SLOTS` = 2 средам) и `SANDBOX_MEMORY_SMALL_MB` (1536, остальным), `MEMWATCH_TRIM_AT` (0.80), `MEMWATCH_RESTART_AT` (0.92), `MEMWATCH_MAX_TABS` (6),
 `SANDBOX_CPUS` (2.5 — потолок на одну среду; на сервере 3 ядра, среды делят их между собой, работающие среды получают новый потолок без перезапуска), `SANDBOX_DISK_GB` (5, для новых людей), `MAX_UPLOAD_MB` (100), `EGRESS_SSH` (`user@host` зарубежного сервера;
-не задан — все сайты напрямую), `EGRESS_FORCE_TUNNEL` / `EGRESS_FORCE_DIRECT` (домены через запятую: всегда через туннель / всегда напрямую).
+не задан — все сайты напрямую), `EGRESS_FORCE_TUNNEL` / `EGRESS_FORCE_DIRECT` (домены через запятую: всегда через туннель / всегда напрямую;
+свой список заменяет встроенный — YouTube и Google, — поэтому их надо перечислить заново).
+
+### Сервисы Google
+
+Gmail, Календарь и Диск — официальные MCP-серверы Google (`gmailmcp`, `calendarmcp`, `drivemcp.googleapis.com/mcp/v1`).
+Сами адреса Google среды открывают через туннель во Франкфурт (домены Google в `EGRESS_FORCE_TUNNEL` по умолчанию).
+Регистрировать клиентов на лету Google не даёт, поэтому нужен свой OAuth-клиент:
+
+1. console.cloud.google.com → новый проект → включить API: `gmail.googleapis.com`, `gmailmcp.googleapis.com`,
+   `calendar-json.googleapis.com`, `calendarmcp.googleapis.com`, `drive.googleapis.com`, `drivemcp.googleapis.com`.
+2. Google Auth Platform → Branding (название, почта), Audience: External; в Test users — Gmail-адреса тех, кто будет подключаться (до 100).
+   Data Access — права: `gmail.readonly`, `gmail.compose`, `calendar.calendarlist.readonly`, `calendar.events.freebusy`,
+   `calendar.events.readonly`, `calendar.events`, `drive.readonly`, `drive.file`.
+3. Clients → Create client → тип **Desktop app** (он принимает обратный адрес OpenCode `http://127.0.0.1:19876/mcp/oauth/callback`),
+   отметить «Use this client for an AI-powered agent», если такой флажок есть.
+4. В `gateway/.env` на сервере: `GOOGLE_OAUTH_CLIENT_ID=…`, `GOOGLE_OAUTH_CLIENT_SECRET=…`, затем `pm2 restart aiportal --update-env`.
+
+Пока приложение в режиме Testing, Google просит войти заново раз в 7 дней. Секрет Desktop-клиента Google секретом не считает:
+он попадает в настройки OpenCode человека внутри среды.
 
 ## Полезное
 

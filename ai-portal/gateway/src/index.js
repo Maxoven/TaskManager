@@ -1,5 +1,5 @@
 // Шлюз ai.ecoestate.tv — простой чат с помощником для людей без технической подготовки.
-//   /, /login, /static/*   — страницы портала
+//   /, /login, /privacy, /static/* — страницы портала
 //   /api/login|logout|me|start|ping, /api/files/upload — своё API
 //   /api/dictate           — запись с микрофона в текст (dictate.js)
 //   /api/people, /api/shares/* — поделиться разговором с другими людьми портала
@@ -31,7 +31,7 @@ const WORKSPACE = '/home/user/workspace';
 // Страницы отдаём с номером версии в адресах скриптов и стилей: после выкладки браузер сразу берёт новые файлы
 const VERSION = Date.now().toString(36);
 const page = (name) => require('fs').readFileSync(path.join(PUBLIC, name), 'utf8').replaceAll('__V__', VERSION);
-const PAGES = { login: page('login.html'), portal: page('portal.html') };
+const PAGES = { login: page('login.html'), portal: page('portal.html'), privacy: page('privacy.html') };
 
 // ─── Сессия ────────────────────────────────────────────────────────────────
 function readSession(cookieHeader) {
@@ -160,6 +160,9 @@ app.get('/login', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.type('html').send(PAGES.login);
 });
+
+// Открыта без входа: на неё ссылается экран согласия Google (Gmail, Календарь, Диск)
+app.get('/privacy', (req, res) => res.type('html').send(PAGES.privacy));
 
 app.get('/', (req, res) => {
   if (!readSession(req.headers.cookie)) return res.redirect('/login');

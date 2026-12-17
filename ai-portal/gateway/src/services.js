@@ -11,11 +11,25 @@ const SECRETS_DIR = '/home/user/.secrets';
 const BUILTIN = new Set(['browser', 'taskmanager', 'web', 'sites']);
 
 // Проверено с сервера: отдают страницу входа. Notion, GitHub, Miro, Zapier из России недоступны.
-// Сервисы Google требуют своего OAuth-клиента (GOOGLE_OAUTH_CLIENT_ID) — пока его нет, показываем «скоро».
+// Сервисы Google — официальные MCP-серверы Google (developers.google.com/workspace/guides/configure-mcp-servers).
+// Регистрации клиентов на лету у Google нет, поэтому нужен свой OAuth-клиент (GOOGLE_OAUTH_CLIENT_ID, тип «Desktop app»:
+// он принимает обратный адрес 127.0.0.1 на любом порту и сразу выдаёт долгий вход). Пока клиента нет — показываем «скоро».
+// Сами адреса Google среды открывают через туннель во Франкфурт (config.egress.forceTunnel).
+const G = 'https://www.googleapis.com/auth/';
 const CATALOG = [
-  { id: 'gmail', name: 'Gmail', about: 'Почта Google: искать и читать письма, готовить черновики', google: true },
-  { id: 'gcalendar', name: 'Google Календарь', about: 'Встречи и события', google: true },
-  { id: 'gdrive', name: 'Google Диск', about: 'Документы и таблицы на Диске', google: true },
+  {
+    id: 'gmail', name: 'Gmail', about: 'Почта Google: искать и читать письма, готовить черновики', google: true,
+    url: 'https://gmailmcp.googleapis.com/mcp/v1', scopes: ['gmail.readonly', 'gmail.compose']
+  },
+  {
+    id: 'gcalendar', name: 'Google Календарь', about: 'Встречи и события', google: true,
+    url: 'https://calendarmcp.googleapis.com/mcp/v1',
+    scopes: ['calendar.calendarlist.readonly', 'calendar.events.freebusy', 'calendar.events.readonly', 'calendar.events']
+  },
+  {
+    id: 'gdrive', name: 'Google Диск', about: 'Документы и таблицы на Диске', google: true,
+    url: 'https://drivemcp.googleapis.com/mcp/v1', scopes: ['drive.readonly', 'drive.file']
+  },
   { id: 'todoist', name: 'Todoist', about: 'Личные списки дел', url: 'https://ai.todoist.net/mcp' },
   { id: 'canva', name: 'Canva', about: 'Макеты, презентации, картинки', url: 'https://mcp.canva.com/mcp' },
   { id: 'atlassian', name: 'Jira и Confluence', about: 'Задачи и база знаний Atlassian', url: 'https://mcp.atlassian.com/v1/mcp' },
@@ -101,8 +115,12 @@ async function list(userId, ep) {
 }
 
 function serverConfig(def) {
-  if (def.google) throw new ServiceError('Этот сервис ещё не настроен администратором.');
-  return { type: 'remote', url: def.url };
+  if (!def.google) return { type: 'remote', url: def.url };
+  const { clientId, clientSecret } = config.google;
+  if (!clientId) throw new ServiceError('Этот сервис ещё не настроен администратором.');
+  const oauth = { clientId, scope: def.scopes.map(s => G + s).join(' ') };
+  if (clientSecret) oauth.clientSecret = clientSecret;
+  return { type: 'remote', url: def.url, oauth };
 }
 
 async function ensureConfigured(userId, ep, id, server) {
