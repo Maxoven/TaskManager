@@ -120,9 +120,12 @@ function slimPart(part) {
 
 // В копии от метки автора «[[от: Имя | адрес]]» остаётся только имя: адрес нужен помощнику, читателям он ни к чему
 const AUTHOR_ADDRESS = /^(\[\[от: [^\]\n|]{1,80}) \| [^\]\n]{1,160}\]\]/;
+// Пометка страницы «[[агент: новый]]» / «[[агент: изменить <id>]]» — для помощника (настройка агента); в копии её нет.
+// Она первая строка сообщения или вторая — после «[[от: …]]», когда в разговоре пишут гости.
+const AGENT_MARK = /^((?:\[\[от: [^\]\n]{1,250}\]\]\n)?)\[\[агент: [^\]\n]{1,80}\]\](?:\n|$)/;
 function slimMessage(m) {
   const time = Number(m?.time?.completed || m?.time?.created) ? { time: { created: Number(m.time.completed || m.time.created) } } : {};
-  if (m?.type === 'user') return { id: m.id, type: 'user', text: String(m.text || '').replace(AUTHOR_ADDRESS, '$1]]'), ...time };
+  if (m?.type === 'user') return { id: m.id, type: 'user', text: String(m.text || '').replace(AGENT_MARK, '$1').replace(AUTHOR_ADDRESS, '$1]]'), ...time };
   if (m?.type === 'assistant') {
     const failed = m.finish === 'error' && m.error;
     return {
@@ -167,7 +170,9 @@ async function readSession(ep, sessionId) {
     if (!cursor || chunk.length < 200) break;
   }
   const messages = raw.map(slimMessage).filter(Boolean);
-  const title = !session.title || /^new session/i.test(session.title) ? 'Новый разговор' : String(session.title).slice(0, 200);
+  // Заголовок OpenCode мог взять из первого сообщения и служебную строку «[[агент: …]]» — её не копируем (как titleOf у страницы)
+  const plain = String(session.title || '').replace(/^\[\[агент: [^\]\n]{1,80}\]\]\s*/, '').trim();
+  const title = !plain || /^new session/i.test(plain) ? 'Новый разговор' : plain.slice(0, 200);
   const model = session.model?.id && session.model?.providerID ? { id: String(session.model.id), providerID: String(session.model.providerID) } : undefined;
   return { title, messages, raw, model };
 }

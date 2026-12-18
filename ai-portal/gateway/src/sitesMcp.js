@@ -9,6 +9,7 @@ const containers = require('./containers');
 const store = require('./siteStore');
 const access = require('./sitesAccess');
 const people = require('./people');
+const promptSource = require('./promptSource');
 const { serveJsonRpc } = require('./webMcp');
 
 const LIMIT = { calls: 40, perMs: 60 * 60 * 1000 }; // возвратов и перезапусков на человека: защита от зациклившегося помощника
@@ -67,18 +68,17 @@ function allowCall(userId) {
   return true;
 }
 
-// Кто последним писал помощнику этого человека: он сам или гость общего разговора (guestRoutes.js).
-// Помощник действует сразу после сообщения, поэтому откат «по просьбе гостя» можно остановить здесь,
+// Кто последним писал помощнику этого человека: он сам, гость общего разговора (guestRoutes.js) или запуск агента
+// по расписанию (promptSource.js). Откат «по просьбе гостя» или без хозяина останавливаем здесь,
 // не полагаясь только на правило в описании инструментов. После перезапуска шлюза отметок нет — не мешаем.
-const lastPrompt = new Map(); // хозяин среды → { guest: имя | null, at }
-function notePrompt(ownerId, guestName) {
-  lastPrompt.set(Number(ownerId), { guest: guestName ? String(guestName).slice(0, 80) : null, at: Date.now() });
-}
 function ownerAsked(userId) {
-  const last = lastPrompt.get(Number(userId));
-  if (last?.guest) {
-    throw new ToolError(`Not done: the latest message in this workspace came from ${last.guest}, a colleague in a shared conversation, not from the owner. `
+  const last = promptSource.of(userId);
+  if (last?.kind === 'guest') {
+    throw new ToolError(`Not done: the latest message in this workspace came from ${last.name || 'a colleague'}, a colleague in a shared conversation, not from the owner. `
       + 'Rolling back a site needs the owner\'s own message. Tell the colleague that only the owner can ask for this.');
+  }
+  if (last?.kind === 'schedule') {
+    throw new ToolError('Not done: this is an unattended scheduled run; rolling back a site needs the owner\'s own message.');
   }
 }
 
@@ -241,4 +241,4 @@ async function answer(userId, msg) {
 
 const handleSitesMcp = (req, res, userId, raw) => serveJsonRpc(req, res, raw, (msg) => answer(userId, msg), 'sites');
 
-module.exports = { handleSitesMcp, rollback, notePrompt, TOOLS };
+module.exports = { handleSitesMcp, rollback, TOOLS };

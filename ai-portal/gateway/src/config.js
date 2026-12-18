@@ -83,6 +83,17 @@ module.exports = {
     ]
   },
 
+  // «Агенты»: работа помощника по расписанию (agents.js, agentsRunner.js). Данные — в data/agents
+  // (deploy.sh выкладывает с --exclude data, поэтому они переживают выкладку).
+  agents: {
+    enabled: process.env.AGENTS !== 'off', // аварийный выключатель: API работает, такт ничего не забирает и не запускает
+    dir: process.env.AGENTS_DIR || require('path').join(__dirname, '..', 'data', 'agents'),
+    models: (process.env.AGENTS_MODELS || 'deepseek,glm').split(',').map(s => s.trim()).filter(Boolean), // GigaChat — только если включить
+    tickMs: 30000, runTimeoutMin: 20, waitMaxMin: 120, catchUpMin: 120, catchUpHoursMin: 30,
+    maxPerUser: 5, hoursPerUser: 1, manualCooldownMin: 5, maxRunsPerUserDay: 30,
+    keepRuns: 50, sessionKeepDays: 7, failPause: 3, prevReports: 5, prevReportsChars: 4000
+  },
+
   sandbox: {
     uid: num(process.env.SANDBOX_UID, 2000), // пользователь «user» внутри среды
     image: process.env.SANDBOX_IMAGE || 'aiportal-sandbox:latest',

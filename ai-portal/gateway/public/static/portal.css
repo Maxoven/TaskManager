@@ -450,3 +450,182 @@ button.file-name { justify-content: flex-start; min-height: 36px; padding: 0; fo
 @keyframes mic-wait { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @keyframes mic-pulse { 0%, 100% { box-shadow: 0 0 0 0 var(--status-danger-border); } 50% { box-shadow: 0 0 0 5px transparent; } }
 @media (max-width: 800px) { .composer-mic { width: 44px; min-height: 44px; } }
+
+/* ── Агенты ── */
+/* Точка состояния: цвет — подсказка, а не единственный признак (текст есть в title/aria-label и в бейдже) */
+.agent-dot { display: inline-block; width: 8px; height: 8px; flex-shrink: 0; border-radius: var(--radius-full); background: var(--color-primary); }
+.agent-dot.is-news { background: var(--status-info-solid); }
+.agent-dot.is-needs_you { background: var(--status-warning-solid); }
+.agent-dot.is-failed { background: var(--status-danger-fg); }      /* -fg: в тёмной теме solid почти не виден */
+.agent-dot.is-skipped, .agent-dot.is-stopped, .agent-dot.is-queued { background: var(--color-text-faint); }
+.agent-dot.is-paused { background: transparent; box-shadow: inset 0 0 0 1.5px var(--color-text-faint); }
+.agent-dot.is-never { background: transparent; box-shadow: inset 0 0 0 1.5px var(--color-border-strong); }
+.agent-dot.is-running { width: 10px; height: 10px; background: transparent; border: 1.5px solid var(--color-primary-text);
+  border-right-color: transparent; animation: spin .8s linear infinite; }
+
+/* Боковая панель */
+.agent-label { width: 100%; height: auto; min-height: 0; justify-content: flex-start; gap: 4px; border: 0; border-radius: 0; text-align: left; }
+.agent-label:hover { color: var(--color-text); }
+.agent-label span { font-size: var(--text-sm); line-height: 1; }
+.agent-list { padding-bottom: var(--space-2); }
+.agent-item-open { gap: var(--space-2); }
+.agent-item-open .agent-dot, .agent-item-open .agent-new { overflow: visible; }   /* .chat-item-open span обрезает текст */
+.agent-item-name { flex: 1; min-width: 0; text-align: left; }
+.agent-item.unseen .agent-item-name { font-weight: var(--weight-semibold); }
+.agent-item.paused .agent-item-name { color: var(--color-text-muted); }
+.agent-new { flex-shrink: 0; padding: 1px 6px; border-radius: var(--radius-full); font-size: var(--text-xs); font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug); background: var(--status-info-bg); color: var(--status-info-fg); }
+.agent-new.is-needs_you { background: var(--status-warning-bg); color: var(--status-warning-fg); }
+.agent-new.is-failed { background: var(--status-danger-bg); color: var(--status-danger-fg); }
+.agent-add { width: 100%; justify-content: flex-start; gap: var(--space-2); padding: 0 var(--space-3); border-radius: var(--radius-md);
+  font-size: var(--text-sm); font-weight: var(--weight-regular); color: var(--color-text-muted); }
+.agent-add:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.agent-add .icon { color: var(--color-text-faint); }
+.agent-add[aria-disabled="true"], .agent-list-head .btn-primary[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.agent-list-head .btn-primary[aria-disabled="true"]:hover { background: var(--color-primary); }
+.agent-hint { padding-top: 0; font-size: var(--text-xs); line-height: var(--leading-snug); }
+/* Кнопка списка на телефоне: точка — у агентов есть новое */
+.menu-btn.has-news { position: relative; }
+.menu-btn.has-news::after { content: ''; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: var(--radius-full);
+  background: var(--status-info-solid); box-shadow: 0 0 0 2px var(--color-surface); }
+
+/* Страница агента и обзор */
+.agent-view { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; padding: var(--space-6) var(--space-4) var(--space-10); }
+.agent-inner { max-width: 800px; margin: 0 auto; display: flex; flex-direction: column; gap: var(--space-5); }
+.agent-back { align-self: flex-start; margin-bottom: calc(-1 * var(--space-2)); }
+.agent-head, .agent-list-head { display: flex; align-items: flex-start; gap: var(--space-4); }
+.agent-head-text { flex: 1; min-width: 0; }
+.agent-title { font-size: var(--text-xl); font-weight: var(--weight-bold); letter-spacing: var(--tracking-tight); overflow-wrap: anywhere; }
+.agent-title:focus { outline: none; }
+.agent-lead { margin-top: var(--space-1); font-size: var(--text-sm); color: var(--color-text-muted); }
+.agent-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); margin-top: var(--space-1);
+  font-size: var(--text-sm); color: var(--color-text-muted); }
+.agent-meta-item { display: inline-flex; align-items: center; gap: 6px; }
+.agent-meta-item .icon { color: var(--color-text-faint); }
+.agent-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-shrink: 0; }
+.agent-short { display: none; }
+.agent-delete:hover:not(:disabled) { color: var(--status-danger-fg); background: var(--status-danger-bg); }
+.agent-brief { padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); background: var(--color-surface-sunken);
+  font-size: var(--text-sm); line-height: var(--leading-normal); color: var(--color-text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-brief.clamped .agent-brief-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.agent-brief-toggle { align-self: flex-start; min-height: 28px; margin-top: calc(-1 * var(--space-4)); padding: 0 6px;
+  font-size: var(--text-sm); color: var(--color-primary-text); }
+.agent-banner { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg); background: var(--color-surface-sunken); font-size: var(--text-sm); color: var(--color-text-muted); }
+.agent-banner-text { flex: 1; min-width: 0; }
+.agent-banner.is-warn { border-color: var(--status-warning-border); background: var(--status-warning-bg); color: var(--status-warning-fg); font-weight: var(--weight-medium); }
+.agent-section { margin-bottom: calc(-1 * var(--space-2)); font-size: var(--text-xs); font-weight: var(--weight-semibold);
+  letter-spacing: .04em; text-transform: uppercase; color: var(--color-text-muted); }
+.agent-fail { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); color: var(--color-text-muted); }
+
+/* Обзор: карточки агентов */
+.agent-cards { display: flex; flex-direction: column; gap: var(--space-2); }
+.agent-card { width: 100%; height: auto; flex-direction: column; align-items: stretch; gap: 4px; padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); text-align: left; white-space: normal;
+  font-size: var(--text-sm); font-weight: var(--weight-regular); color: var(--color-text-muted); }
+.agent-card:hover { background: var(--color-surface-hover); }
+.agent-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.agent-card-name { min-width: 0; font-size: var(--text-base); font-weight: var(--weight-semibold); color: var(--color-text); overflow-wrap: anywhere; }
+.agent-card.unseen .agent-card-name { font-weight: var(--weight-bold); }
+.agent-card-line { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-card-gist { color: var(--color-text); }
+.agent-card-gist.is-empty { color: var(--color-text-faint); }
+.agent-count { font-size: var(--text-sm); color: var(--color-text-faint); }
+.agent-welcome { margin: var(--space-4) auto; padding-top: var(--space-6); }
+.welcome .agent-welcome-hint { margin: var(--space-4) 0 0; font-size: var(--text-sm); color: var(--color-text-faint); }
+
+/* Идёт / в очереди */
+.agent-running { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px dashed var(--color-primary-soft-border);
+  border-radius: var(--radius-lg); background: var(--color-primary-soft); color: var(--color-primary-text); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.agent-running .spinner { font-size: 16px; }
+.agent-running-text { flex: 1; min-width: 0; }
+.agent-running-sub { display: block; margin-top: 2px; font-weight: var(--weight-regular); color: var(--color-text-muted); }
+.agent-running.is-waiting { border-color: var(--color-border-strong); background: var(--color-surface-sunken); color: var(--color-text); }
+
+/* Отчёт (без анимации появления: страница перерисовывается при каждом опросе) */
+.agent-report { padding: var(--space-4) var(--space-5); border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+  background: var(--color-surface); box-shadow: var(--shadow-xs); }
+.agent-report.is-ok { box-shadow: none; }
+.agent-report.is-ok .agent-report-body { color: var(--color-text-muted); }
+.agent-report.is-news { border-color: var(--status-info-border); box-shadow: inset 3px 0 0 var(--status-info-solid), var(--shadow-xs); }
+.agent-report.is-needs_you { border-color: var(--status-warning-border); box-shadow: inset 3px 0 0 var(--status-warning-solid), var(--shadow-xs); }
+.agent-report.is-failed { border-color: var(--status-danger-border); box-shadow: inset 3px 0 0 var(--status-danger-fg), var(--shadow-xs); }
+.agent-report-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-bottom: var(--space-3); }
+.agent-report-time { font-size: var(--text-sm); color: var(--color-text-muted); }
+.agent-report-body { overflow-wrap: anywhere; }
+.agent-report-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2);
+  margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
+.agent-report-foot .btn-primary { min-height: var(--control-height-sm); padding: 0 var(--space-3); gap: 6px; font-size: var(--text-sm); }
+.agent-foot-note { margin-right: auto; font-size: var(--text-xs); color: var(--color-text-faint); }
+.agent-callout { display: flex; align-items: flex-start; gap: var(--space-2); margin-bottom: var(--space-3); padding: 10px var(--space-3);
+  border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); color: var(--color-text-muted);
+  font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: var(--leading-snug); }
+.agent-callout .icon { margin-top: 1px; }
+.agent-callout:last-child { margin-bottom: 0; }
+.agent-callout.is-needs_you { border-color: var(--status-warning-border); background: var(--status-warning-bg); color: var(--status-warning-fg); }
+.agent-callout.is-failed { border-color: var(--status-danger-border); background: var(--status-danger-bg); color: var(--status-danger-fg); }
+.agent-callout-text { flex: 1; min-width: 0; }
+.agent-callout-text > strong { display: block; margin-bottom: 4px; font-weight: var(--weight-semibold); }
+.agent-callout-text .md { font-weight: var(--weight-regular); color: var(--color-text); }
+.agent-run-reason { color: var(--color-text-muted); }
+
+/* Бейджи статуса (дополняют .badge-ok / .badge-soon) */
+.badge-quiet { background: var(--color-surface-sunken); color: var(--color-text-muted); border: 1px solid var(--color-border); }
+.badge-news { background: var(--status-info-bg); color: var(--status-info-fg); border: 1px solid var(--status-info-border); }
+.badge-warn { background: var(--status-warning-bg); color: var(--status-warning-fg); border: 1px solid var(--status-warning-border); }
+.badge-fail { background: var(--status-danger-bg); color: var(--status-danger-fg); border: 1px solid var(--status-danger-border); }
+.badge-run { background: var(--color-primary-soft); color: var(--color-primary-text); border: 1px solid var(--color-primary-soft-border); }
+.badge .spinner { width: 10px; height: 10px; border-width: 1.5px; }
+
+/* История */
+.agent-history { display: flex; flex-direction: column; }
+.agent-run { position: relative; padding-left: var(--space-6); }
+.agent-run::before { content: ''; position: absolute; left: 7px; top: 0; bottom: 0; width: 2px; background: var(--color-border); }
+.agent-run:first-child::before { top: 18px; }
+.agent-run:last-child::before { bottom: auto; height: 18px; }
+.agent-run:only-child::before { display: none; }
+.agent-run > .agent-dot { position: absolute; left: 4px; top: 14px; box-shadow: 0 0 0 3px var(--color-bg); }
+.agent-run > .agent-dot.is-paused, .agent-run > .agent-dot.is-never { box-shadow: inset 0 0 0 1.5px var(--color-text-faint), 0 0 0 3px var(--color-bg); background: var(--color-bg); }
+.agent-run-head { width: 100%; height: auto; min-height: 36px; justify-content: flex-start; gap: var(--space-3); padding: 6px var(--space-2);
+  border-radius: var(--radius-md); font-size: var(--text-sm); font-weight: var(--weight-regular); text-align: left; white-space: nowrap; }
+.agent-run-head:hover { background: var(--color-surface-hover); }
+.agent-run-time { flex-shrink: 0; min-width: 8.5rem; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.agent-run-status { flex-shrink: 0; font-weight: var(--weight-medium); color: var(--color-text); }
+.agent-run.is-ok .agent-run-status, .agent-run.is-skipped .agent-run-status, .agent-run.is-stopped .agent-run-status { font-weight: var(--weight-regular); color: var(--color-text-muted); }
+.agent-run.is-news .agent-run-status { color: var(--status-info-fg); }
+.agent-run.is-needs_you .agent-run-status { color: var(--status-warning-fg); }
+.agent-run.is-failed .agent-run-status { color: var(--status-danger-fg); }
+.agent-run-gist { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--color-text-muted); }
+.agent-run-head .icon { margin-left: auto; color: var(--color-text-faint); transition: transform var(--dur-fast) var(--ease-out); }
+.agent-run-head[aria-expanded="true"] .icon { transform: rotate(180deg); }
+.agent-run-body { margin: var(--space-1) 0 var(--space-3) var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg); background: var(--color-surface); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.agent-run-group .steps-more { min-height: 36px; padding: 0 var(--space-2); }
+.agent-more { align-self: flex-start; margin-top: calc(-1 * var(--space-2)); }
+
+/* Пусто */
+.agent-empty { padding: var(--space-8) var(--space-4); text-align: center; }
+.agent-empty h1 { margin-bottom: var(--space-4); font-size: var(--text-lg); }
+.agent-empty p { max-width: 420px; margin: 0 auto var(--space-5); font-size: var(--text-sm); color: var(--color-text-muted); }
+
+/* Узкие экраны: 800 — выдвижной список, 600 — история в две строки, 480 — в действиях остаются значки */
+@media (max-width: 800px) {
+  .agent-view { padding: var(--space-4) var(--space-3) var(--space-8); }
+  .agent-head, .agent-list-head { flex-direction: column; gap: var(--space-3); }
+  .agent-actions { width: 100%; justify-content: flex-start; }
+  .agent-actions .agent-delete { margin-left: auto; }
+  .agent-title { font-size: var(--text-lg); }
+}
+@media (max-width: 600px) {
+  .agent-report { padding: var(--space-3) var(--space-4); }
+  .agent-run-head { flex-wrap: wrap; row-gap: 2px; white-space: normal; }
+  .agent-run-time { min-width: 0; }
+  .agent-run-gist { order: 3; flex-basis: 100%; white-space: nowrap; }
+  .agent-run-head .icon { order: 2; }
+  .agent-card-line:not(.agent-card-gist) { white-space: normal; } /* расписание и «Следующий: …» целиком; в одну строку — только суть отчёта */
+}
+@media (max-width: 480px) {
+  .agent-act { width: var(--control-height-sm); padding: 0; }
+  .agent-act-text, .agent-long { display: none; }
+  .agent-short { display: inline; }
+}

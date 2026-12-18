@@ -44,6 +44,8 @@
           <button class="btn-primary" id="new-chat" type="button"></button>
         </div>
         <div class="sidebar-scroll">
+          <button class="sidebar-label agent-label" id="agent-label" type="button" aria-label="Агенты — открыть всех">Агенты <span aria-hidden="true">›</span></button>
+          <ul class="chat-list agent-list" id="agent-list"></ul>
           <div class="sidebar-label" id="shared-label" hidden>Поделились со мной</div>
           <ul class="chat-list" id="shared-list" hidden></ul>
           <div class="sidebar-label">Прошлые разговоры</div>
@@ -55,6 +57,7 @@
       <main class="chat">
         <div class="share-bar" id="share-bar" hidden></div>
         <div class="feed" id="feed"><div class="feed-inner" id="feed-inner"></div></div>
+        <section class="agent-view" id="agent-view" hidden aria-labelledby="agent-title"><div class="agent-inner" id="agent-inner"></div></section>
         <div class="composer-wrap" id="composer-wrap">
           <form class="composer" id="composer">
             <div class="composer-files file-chips" id="composer-files" hidden></div>

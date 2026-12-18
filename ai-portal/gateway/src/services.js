@@ -8,7 +8,7 @@ const containers = require('./containers');
 const CONFIG_FILE = '/home/user/.config/opencode/opencode.json';
 const NAMES_FILE = '/home/user/.config/opencode/portal-services.json';
 const SECRETS_DIR = '/home/user/.secrets';
-const BUILTIN = new Set(['browser', 'taskmanager', 'web', 'sites']);
+const BUILTIN = new Set(['browser', 'taskmanager', 'web', 'sites', 'scheduled_agents']);
 
 // Проверено с сервера: отдают страницу входа. Notion, GitHub, Miro, Zapier из России недоступны.
 // Сервисы Google — официальные MCP-серверы Google (developers.google.com/workspace/guides/configure-mcp-servers).

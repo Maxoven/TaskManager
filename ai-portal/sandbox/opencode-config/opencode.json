@@ -128,6 +128,14 @@
         "headers": {
           "Authorization": "Bearer {env:AIPORTAL_TOKEN}"
         }
+      },
+      "scheduled_agents": {
+        "type": "remote",
+        "url": "http://172.30.0.1:3210/mcp/agents",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:AIPORTAL_TOKEN}"
+        }
       }
     }
   },

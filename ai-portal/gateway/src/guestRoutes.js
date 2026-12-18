@@ -5,7 +5,7 @@
 // Из разговоров гостю виден один — тот, которым поделились: адреса привязаны к нему, чужие события из потока вырезаются.
 const http = require('http');
 const shares = require('./shares');
-const { notePrompt } = require('./sitesMcp');
+const promptSource = require('./promptSource');
 const sitesLive = require('./sitesLive');
 const servicesNote = require('./servicesNote');
 
@@ -94,14 +94,14 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
   // В разговоре, где вместе с владельцем пишут гости, его сообщения тоже получают подпись «[[от: Имя | адрес]]»:
   // помощник у каждого сообщения видит автора и не приписывает «я», «моя почта» одного человека другому.
   app.post(`/api/oc/session/:sid/prompt`, requireSession, async (req, res, next) => {
-    notePrompt(uid(req), null); // пишет сам хозяин — навык «Сайты» знает, что последнее слово было его
+    promptSource.note(uid(req), 'owner', null, req.params.sid); // пишет сам хозяин — навык «Сайты» и агенты знают, что последнее слово было его
     await sitesLive.beforePrompt(uid(req)).catch(e => console.error('[sites] версия перед сообщением:', e.message));
     await servicesNote.attach(uid(req), req.params.sid);
     if (!shares.hasWriters(uid(req), req.params.sid)) return next();
     try {
       const ep = await containers.endpoint(req.session.uid);
       if (!ep) return res.status(409).json({ state: 'asleep', error: 'Noos AI спит' });
-      containers.touch(req.session.uid);
+      containers.touchUser(req.session.uid); // хозяин сам пишет — он здесь (агенты не усыпят среду из-под него)
       const chunks = []; let size = 0;
       for await (const c of req) { size += c.length; if (size > 1024 * 1024) return res.status(413).json({ error: 'Сообщение слишком длинное' }); chunks.push(c); }
       let body = Buffer.concat(chunks);
@@ -143,7 +143,7 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
     try { text = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.text; } catch { text = null; }
     if (typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'Пустое сообщение' });
     const mark = authorMark(req.session.name || req.session.email, req.session.email);
-    notePrompt(meta.ownerId, req.session.name || req.session.email); // навык «Сайты»: по слову гостя сайт не откатывается
+    promptSource.note(meta.ownerId, 'guest', req.session.name || req.session.email, meta.sessionId); // по слову гостя сайт не откатывается, агенты не меняются
     await sitesLive.beforePrompt(meta.ownerId).catch(e => console.error('[sites] версия перед сообщением:', e.message));
     await servicesNote.attach(meta.ownerId, meta.sessionId);
     await relay(res, await ocFetch(ep, `/session/${meta.sessionId}/prompt`, {

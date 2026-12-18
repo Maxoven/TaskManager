@@ -1,5 +1,6 @@
 // Адреса «Поделиться разговором»: /api/people и /api/shares/*; /api/files/talk/<разговор> — файлы своего разговора. Сами копии разговоров — в shares.js.
 const shares = require('./shares');
+const agents = require('./agents');
 
 module.exports = function shareRoutes(app, { requireSession, json, containers, people }) {
   // Получатель читает копию, которую шлюз хранит у себя, — рабочее место владельца для этого не нужно и не будится.
@@ -40,6 +41,8 @@ module.exports = function shareRoutes(app, { requireSession, json, containers, p
   // Поделиться своим разговором или изменить, кто его видит (пустой список — перестать делиться)
   app.put('/api/shares/session/:sessionId', requireSession, json, async (req, res) => {
     try {
+      // Скрытый разговор запуска агента: поделиться им нельзя, пока его не открыли кнопкой «Обсудить»
+      if (agents.isHidden(req.session.uid, req.params.sessionId)) throw new shares.ShareError('Разговор не найден.', 404);
       const ep = await containers.endpoint(req.session.uid);
       if (!ep) return res.status(409).json({ state: 'asleep', error: 'Noos AI спит' });
       containers.touch(req.session.uid);

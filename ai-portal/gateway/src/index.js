@@ -3,6 +3,7 @@
 //   /api/login|logout|me|start|ping, /api/files/upload — своё API
 //   /api/dictate           — запись с микрофона в текст (dictate.js)
 //   /api/people, /api/shares/* — поделиться разговором с другими людьми портала
+//   /api/agents/*          — агенты: работа помощника по расписанию (agentsRoutes.js)
 //   /api/shared/<id>/*, /shared-screen/<id>/* — гость пишет в чужом разговоре: запросы идут в рабочее место владельца
 //   /api/oc/*              — узкий список запросов к OpenCode в среде человека (разговоры, сообщения, события, файлы)
 //   /screen/*              — экран облачного браузера из среды (noVNC)
@@ -225,6 +226,7 @@ app.post('/api/start', requireSession, async (req, res) => {
     if (result.state === 'busy') {
       return res.status(503).json({ state: 'busy', error: 'Сейчас Noos AI занят другими сотрудниками, и свободных мест нет. Попробуйте через несколько минут.' });
     }
+    containers.touchUser(req.session.uid);
     res.json({ state: 'ready' });
   } catch (e) {
     console.error('[start]', req.session.uid, e);
@@ -234,7 +236,7 @@ app.post('/api/start', requireSession, async (req, res) => {
 
 // Человек что-то делает на странице — рабочее место не засыпает
 app.post('/api/ping', requireSession, (req, res) => {
-  if (req.get('X-Portal-Wake') === 'user') containers.touch(req.session.uid); // старые вкладки слали это всё время, пока открыты
+  if (req.get('X-Portal-Wake') === 'user') containers.touchUser(req.session.uid); // старые вкладки слали это всё время, пока открыты
   res.json({ ok: true });
 });
 
@@ -378,6 +380,10 @@ app.delete('/api/services/attempt/:integrationID/:attemptID', requireSession, (r
   return { ok: true };
 }));
 
+// ─── Агенты ─────────────────────────────────────────────────────────────────
+// До «Поделиться» и до общего прокси /api/oc: здесь свой список разговоров без скрытых разговоров запусков
+require('./agentsRoutes')(app, { requireSession, json, containers });
+
 // ─── Поделиться разговором ──────────────────────────────────────────────────
 require('./shareRoutes')(app, { requireSession, json, containers, people });
 const guest = require('./guestRoutes')(app, { requireSession, readSession, containers, people, proxy, basic, upload, publicUrl: config.publicUrl });
@@ -389,7 +395,8 @@ app.use('/api/oc', requireSession, async (req, res) => {
   try {
     const ep = await containers.endpoint(req.session.uid);
     if (!ep) return res.status(409).json({ state: 'asleep', error: 'Noos AI спит' });
-    containers.touch(req.session.uid);
+    // Человек здесь, только если он что-то делает: GET (события, список разговоров) шлёт и вкладка, на которую никто не смотрит
+    if (req.method === 'GET') containers.touch(req.session.uid); else containers.touchUser(req.session.uid);
     req.url = `/api${req.url}`;
     req.aipAuth = basic(ep);
     proxy.web(req, res, { target: `http://${ep.ip}:4096` });
@@ -450,3 +457,4 @@ containers.startReaper();
 require('./memwatch').startMemwatch();
 require('./sitesSync').start();
 servicesNote.start();
+require('./agentsRunner').start();

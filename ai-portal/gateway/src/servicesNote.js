@@ -47,6 +47,7 @@ function build({ mcp, names = {}, sites = [], mail = null }) {
   } else {
     no.push('Editing the team\'s websites — only the administrator (Максим) switches it on.');
   }
+  if (on('scheduled_agents')) yes.push('`scheduled_agents` — the owner\'s agents that run on a schedule: list, create, update, pause, resume, delete.');
 
   for (const s of mcp) {
     const known = CATALOG_BY_ID.get(s.name);

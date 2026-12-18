@@ -19,6 +19,13 @@ const cache = new Map();        // userId → { ip, password, at }
 
 function touch(userId) { lastActivity.set(Number(userId), Date.now()); }
 
+// Сам человек что-то делает (страница, сообщение), а не помощник и не агент: запросы к моделям тоже продлевают
+// среде жизнь (touch), поэтому по lastActivity не понять, был ли человек. Агент, разбудивший среду, гасит её после себя,
+// только если человек за это время не появился.
+const lastUser = new Map(); // userId → ms
+function touchUser(id) { lastUser.set(Number(id), Date.now()); touch(id); }
+const userActiveSince = (id, ms) => (lastUser.get(Number(id)) || 0) >= ms;
+
 async function inspect(userId) {
   try {
     return await docker.getContainer(nameFor(userId)).inspect();
@@ -293,5 +300,5 @@ function startReaper() {
 
 module.exports = {
   ensureRunning, recreate, sitesMounts, idle, SITES_MOUNT, endpoint, exec, restartService, serviceLogs, stop, status, touch,
-  listRunning, listRunningDetailed, startReaper
+  touchUser, userActiveSince, listRunning, listRunningDetailed, startReaper
 };

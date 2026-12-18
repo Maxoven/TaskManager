@@ -1,6 +1,7 @@
 // Экран «Noos AI»: простой чат поверх OpenCode. Ни моделей, ни терминала, ни настроек — человек пишет задачу
 // обычными словами, видит ответ, шаги работы простым языком, экран облачного браузера и свои файлы.
 import { renderMarkdown } from './md.js';
+import { schedulePhrase, nextRunPhrase, plural, msk, notMoscow, STATE_TEXT, PILL_TEXT, NEW_INTRO, editIntro, agentMark, stripAgentMark } from './agent-text.js';
 
 const $ = (id) => document.getElementById(id);
 const WORKSPACE = '/home/user/workspace';
@@ -30,7 +31,12 @@ const ICONS = {
   grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
   expand: '<path d="M14.5 4.5h5v5M19.5 4.5l-6 6M9.5 19.5h-5v-5M4.5 19.5l6-6"/>',
   collapse: '<path d="M19 10h-5V5M14 10l5.5-5.5M5 14h5v5M10 14l-5.5 5.5"/>',
-  back: '<path d="M10.5 6l-6 6 6 6M4.5 12h15"/>'
+  back: '<path d="M10.5 6l-6 6 6 6M4.5 12h15"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  play: '<path d="M8 5.8v12.4a.8.8 0 0 0 1.2.7l9.6-6.2a.8.8 0 0 0 0-1.4L9.2 5.1a.8.8 0 0 0-1.2.7z"/>',
+  pause: '<path d="M9 6v12M15 6v12"/>',
+  pencil: '<path d="M14.5 5.5l4 4M4.5 19.5l1-4.5L15.8 4.7a1.6 1.6 0 0 1 2.3 0l1.2 1.2a1.6 1.6 0 0 1 0 2.3L9 18.5z"/>',
+  message: '<path d="M5 5.5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8.5L6 20v-3.5H5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z"/>'
 };
 const icon = (name, size = 16) =>
   `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
@@ -94,7 +100,17 @@ const state = {
   shared: null,
   asleep: false,            // рабочее место уснуло от простоя; разбудит первое действие человека
   model: savedModel(),     // выбранная модель; у открытого разговора — та, что в нём
-  deep: false              // «Глубокое размышление» в открытом разговоре
+  deep: false,             // «Глубокое размышление» в открытом разговоре
+  // Агенты: список из шлюза, пределы, открытая страница (обзор 'list' или один агент 'item') и что на ней раскрыто
+  agents: [],
+  agentLimits: { max: 5, hoursMax: 1, models: ['deepseek', 'glm'] },
+  agentView: null,
+  agentId: null,
+  agent: null,              // { item, runs, more } открытого агента
+  agentOpen: new Set(),     // раскрытые запуски, группы «Всё в порядке» и задание агента ('brief')
+  // Разговор, открытый кнопкой «+ Новый агент» или «Изменить»: вступление на странице и служебная строка к первому сообщению.
+  // sessionId — разговор, когда он создан; sent — первое сообщение (со строкой) ушло
+  agentSetup: null          // { intro, mark, sessionId, sent }
 };
 
 // ─── Запросы ────────────────────────────────────────────────────────────────
@@ -195,10 +211,11 @@ async function api(path, { method = 'GET', body } = {}, retried = false) {
     method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined
   });
   if (r.status === 401) { toLogin(); throw new Error('Нужно войти'); }
-  // 409 здесь — всегда про своё рабочее место (сервисы, «поделиться»), даже когда открыт чужой разговор
-  if (r.status === 409 && !retried) { if (guest()) await start(true); else await onAsleep(); return api(path, { method, body }, true); }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || 'Не получилось. Попробуйте ещё раз.');
+  // 409 «спит» — всегда про своё рабочее место (сервисы, «поделиться»), даже когда открыт чужой разговор.
+  // Другие 409 (агенты: предел, «уже выполняется») — обычные ошибки с готовой фразой
+  if (r.status === 409 && data.state === 'asleep' && !retried) { if (guest()) await start(true); else await onAsleep(); return api(path, { method, body }, true); }
+  if (!r.ok) throw Object.assign(new Error(data.error || 'Не получилось. Попробуйте ещё раз.'), { status: r.status });
   return data;
 }
 
@@ -219,6 +236,12 @@ function siteLabel(tool, site) {
   return 'Работаю с сайтом';
 }
 
+// Инструменты агентов (MCP scheduled_agents): создать, изменить, поставить на паузу… — по ним же страница обновляет список
+const AGENT_STEPS = {
+  create: 'Создаю агента', list: 'Смотрю ваших агентов', update: 'Меняю агента', pause: 'Ставлю агента на паузу',
+  resume: 'Возобновляю агента', delete: 'Удаляю агента', report: 'Пишу отчёт'
+};
+
 function serviceCallLabel(call) {
   const tool = String(call?.tool || '');
   const input = call?.input || {};
@@ -237,6 +260,7 @@ function serviceCallLabel(call) {
   if (/\.mail_/.test(tool)) return 'Работаю с почтой';
   if (tool.startsWith('taskmanager.')) return 'Работаю с Task Manager';
   if (tool.startsWith('sites.')) return siteLabel(tool, input.site);
+  if (tool.startsWith('scheduled_agents.')) return AGENT_STEPS[tool.slice('scheduled_agents.'.length)] || 'Работаю с агентами';
   return 'Пользуюсь подключённым сервисом';
 }
 
@@ -268,6 +292,7 @@ function stepLabel(name, input = {}, metadata = {}) {
       if (/taskmanager\./.test(code)) return 'Работаю с Task Manager';
       if (/\bsites\.rollback\b/.test(code)) return 'Возвращаю прежнюю версию сайта';
       if (/\bsites\./.test(code)) return 'Работаю с сайтом';
+      if (/scheduled_agents\./.test(code)) return 'Работаю с агентами';
       return 'Пользуюсь подключённым сервисом';
     }
     case 'shell': return shellLabel(input.command, input.workdir);
@@ -297,7 +322,10 @@ const isInternalStep = (name, input, metadata) => name === 'execute' && (
     : !/tools\.[a-z_]+\./i.test(String(input?.code || '')));
 
 // ─── Список разговоров ──────────────────────────────────────────────────────
-const titleOf = (s) => (!s.title || /^new session/i.test(s.title) ? 'Новый разговор' : s.title);
+const titleOf = (s) => {
+  const title = stripAgentMark(s.title).trim(); // служебная строка «[[агент: …]]» могла попасть в заголовок из первого сообщения
+  return !title || /^new session/i.test(title) ? 'Новый разговор' : title;
+};
 
 async function loadSessions() {
   try {
@@ -361,7 +389,9 @@ function resetTurn() {
 }
 
 function newChat() {
+  leaveAgent();
   closeShared();
+  state.agentSetup = null;
   state.currentId = null; state.busy = false;
   state.model = savedModel(); state.deep = false;
   renderModel();
@@ -372,7 +402,9 @@ function newChat() {
 }
 
 async function openSession(id) {
+  leaveAgent();
   closeShared();
+  if (state.agentSetup?.sessionId !== id) state.agentSetup = null; // вступление агента остаётся только у своего разговора
   state.currentId = id; state.busy = false;
   const session = state.sessions.find(x => x.id === id);
   state.model = (modelOfSession(session) || modelByKey(savedModel())).key;
@@ -384,7 +416,7 @@ async function openSession(id) {
   $('feed-inner').replaceChildren(el('div', { className: 'working' }, el('span', { className: 'spinner' }), el('span', { textContent: 'Открываем разговор…' })));
   try {
     const [, active, asks] = await Promise.all([
-      loadMessages(),
+      loadMessages(true),
       oc('/session/active').catch(() => ({})),
       oc(`/session/${id}/permission`).catch(() => [])
     ]);
@@ -399,7 +431,7 @@ async function openSession(id) {
 }
 
 // ─── Сообщения ──────────────────────────────────────────────────────────────
-async function loadMessages() {
+async function loadMessages(opening = false) {
   const id = state.currentId;
   if (!id) return;
   // Сервер отдаёт не больше 200 сообщений за раз — длинный разговор дочитываем страницами
@@ -415,12 +447,29 @@ async function loadMessages() {
   }
   if (state.currentId !== id) return;
   state.messages = list;
+  if (!state.shared) noticeAgentCalls(list, opening);
   // Текст, который шёл «вживую», уже пришёл в сообщении — живую копию убираем
   if (state.live.msgId && state.messages.some(m => m.id === state.live.msgId && (m.content || []).some(p => p.type === 'text'))) {
     for (const [k, v] of state.live.texts) if (v.ended) state.live.texts.delete(k);
   }
   if (state.pendingUser && state.messages.filter(m => m.type === 'user').length > state.pendingUser.count) state.pendingUser = null;
   maybeShowScreen();
+}
+
+// Помощник создал, изменил или удалил агента в своём разговоре — список агентов освежаем сразу, не дожидаясь конца ответа.
+// opening — разговор только открыли: прежние вызовы запоминаем, но список из-за них не перечитываем
+const agentCalls = new Set(); // id шагов с вызовами scheduled_agents.*, которые уже видели
+function noticeAgentCalls(list, opening) {
+  let fresh = false;
+  for (const m of list) {
+    for (const p of m.content || []) {
+      if (p.type !== 'tool' || p.state?.status !== 'completed' || agentCalls.has(p.id)) continue;
+      if (!(p.state.metadata?.toolCalls || []).some(c => String(c.tool).startsWith('scheduled_agents.'))) continue;
+      agentCalls.add(p.id);
+      fresh = true;
+    }
+  }
+  if (fresh && !opening) loadAgents();
 }
 
 // Помощник зашёл на сайт — показываем его экран (один раз за ответ; закрытую человеком панель не открываем снова)
@@ -453,13 +502,13 @@ function splitAttachments(text) {
 const AUTHOR_RE = /^\[\[от: ([^\]\n|]{1,80})(?: \| [^\]\n]{1,160})?\]\]\n?/; // после имени может идти адрес почты — он для помощника
 const markName = (name) => String(name || '').replace(/[\[\]|\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80); // как в шлюзе
 function splitAuthor(fullText) {
-  const text = String(fullText || '');
+  const text = stripAgentMark(fullText); // «[[агент: …]]» — служебная строка для помощника, на странице её не видно
   const m = AUTHOR_RE.exec(text);
   const author = m ? m[1] : '';
   const me = markName(state.me?.user?.name || state.me?.user?.email);
   // С именем — того, кто назван (моё имя — значит мои). Без имени: в чужом разговоре — автора разговора, в своём — мои
   const other = author ? (author === me ? '' : author) : (state.shared ? state.shared.ownerName || 'Автор разговора' : '');
-  return { other, text: m ? text.slice(m[0].length) : text };
+  return { other, text: m ? stripAgentMark(text.slice(m[0].length)) : text };
 }
 
 // Реплика человека: подпись (если она не моя) и сама реплика. mine — моя, только что отправленная
@@ -624,11 +673,16 @@ function welcome() {
     }))));
 }
 
+// Вступление в разговоре для настройки агента: его показывает страница, помощнику оно не уходит и в истории не остаётся
+const setupHere = () => !!state.agentSetup && !state.shared && (state.agentSetup.sessionId || null) === (state.currentId || null);
+const agentIntro = () => el('div', { className: 'message message-assistant agent-intro' }, state.agentSetup.intro);
+
 function render(forceBottom = false) {
   const feed = $('feed');
   const nearBottom = forceBottom || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
   const empty = !state.currentId && !state.shared && !state.messages.length && !state.pendingUser;
-  $('feed-inner').replaceChildren(...(empty ? [welcome()] : buildFeed()));
+  const intro = setupHere() ? agentIntro() : null; // разговор для настройки агента: вместо приветствия — вступление
+  $('feed-inner').replaceChildren(...(intro ? [intro, ...(empty ? [] : buildFeed())] : empty ? [welcome()] : buildFeed()));
   showImages();
   if (nearBottom) feed.scrollTop = feed.scrollHeight;
   $('stop-btn').hidden = !state.busy;
@@ -900,9 +954,12 @@ async function send(text) {
   text = String(text || '').trim();
   if ((state.shared && !canWriteShared()) || state.busy || (!text && !state.attachments.length)) return;
   const files = state.attachments.slice();
-  const full = files.length
+  const body = files.length
     ? `${text || 'Посмотри приложенные файлы.'}\n\n${ATTACH_HEAD}\n${files.map(p => `- ${p}`).join('\n')}`
     : text;
+  // Первое сообщение в разговоре, открытом для настройки агента, — со служебной строкой для помощника
+  const setup = setupHere() && !state.agentSetup.sent ? state.agentSetup : null;
+  const full = setup ? `${setup.mark}\n${body}` : body;
   state.pendingUser = { text: full, count: state.messages.filter(m => m.type === 'user').length };
   state.attachments = []; renderAttachments();
   clearSent(text);
@@ -923,6 +980,7 @@ async function send(text) {
     } else if (!state.currentId) {
       const session = await oc('/session', { method: 'POST', body: { location: { directory: WORKSPACE }, model: wanted } });
       state.currentId = session.id;
+      if (setup) setup.sessionId = session.id;
       loadSessions();
     } else {
       // Модель сменили посреди разговора (или разговор начат на прежней версии модели) — переключаем его перед отправкой
@@ -934,6 +992,7 @@ async function send(text) {
       }
     }
     await oc(`/session/${state.currentId}/prompt`, { method: 'POST', body: { text: full } });
+    if (setup) setup.sent = true;
     scheduleRefetch(600);
   } catch (e) {
     setBusy(false); state.pendingUser = null;
@@ -1023,6 +1082,7 @@ function handleEvent(ev) {
       scheduleRefetch(); break;
     case 'session.execution.succeeded': case 'session.execution.interrupted': case 'session.execution.failed':
       loadModelState(); // не получилось — возможно, у модели кончился запас; получилось — значит, запас снова есть
+      loadAgents();     // помощник мог создать или изменить агента в этом разговоре
       setBusy(false);
       state.live = { msgId: null, texts: new Map() };
       state.asks = [];
@@ -1352,10 +1412,10 @@ function renderShareBar() {
         ...(writers ? [' · пишут в нём: ', el('strong', { textContent: writers })] : [])),
       smallBtn('Изменить', () => openShare(session)));
   }
-  bar.hidden = !state.shared && !share;
-  $('share-btn').hidden = !session;
+  bar.hidden = !!state.agentView || (!state.shared && !share);
+  $('share-btn').hidden = !session || !!state.agentView;
   $('share-btn').setAttribute('aria-pressed', String(!!share));
-  $('composer-wrap').hidden = !!state.shared && !state.shared.canWrite;
+  $('composer-wrap').hidden = !!state.agentView || (!!state.shared && !state.shared.canWrite);
   document.querySelector('.model-picker').hidden = !!state.shared && !state.shared.canWrite; // кто пишет, тот и выбирает модель
 }
 
@@ -1433,7 +1493,9 @@ async function openShared(id, quiet = false) {
   if (quiet && (guest() || state.busy)) return; // вживую копия не нужна; пока идёт отправка — не мешаем
   if (!quiet) {
     stopDictation();
+    leaveAgent();
     closeShared();
+    state.agentSetup = null;
     state.currentId = null; state.busy = false;
     resetTurn();
     state.shared = { id, title: item?.title || '', ownerName: item?.ownerName || '', updatedAt: 0, canWrite: !!item?.canWrite };
@@ -1606,6 +1668,544 @@ function renderShare() {
       }, sh.busy ? null : (existing ? 'Сохранить' : 'Поделиться')))
   ].filter(Boolean));
   renderPeople();
+}
+
+// ─── Агенты ─────────────────────────────────────────────────────────────────
+// Повторяющаяся работа по расписанию: Noos AI выполняет её сам, в скрытом разговоре, и оставляет короткий отчёт.
+// Создаёт и меняет агентов помощник в обычном разговоре (MCP scheduled_agents); формы на странице нет.
+// Список и отчёты отдаёт шлюз (/api/agents): рабочее место для этого не нужно и не будится.
+// Обзор — #/agents, страница агента — #/agents/<id>; переписка и поле ввода на них спрятаны.
+const AGENTS_HASH = '#/agents';
+const REPORT = new Set(['ok', 'news', 'needs_you', 'failed']); // статусы отчёта; skipped и stopped — не отчёт
+const enc = encodeURIComponent;
+const mskTag = () => (notMoscow() ? ' (мск)' : '');
+const schedText = (item) => `${item.scheduleText || schedulePhrase(item.schedule)}${mskTag()}`;
+const nextText = (ms) => (ms ? `${nextRunPhrase(ms)}${mskTag()}` : '—');
+const mskClock = (ms) => `${msk(ms)}${mskTag()}`;
+const agentAtMax = () => state.agents.length >= state.agentLimits.max;
+const limitText = () => {
+  const n = state.agentLimits.max;
+  return `У вас уже ${n} ${plural(n, ['агент', 'агента', 'агентов'])} — это предел. Удалите ненужного, чтобы добавить нового.`;
+};
+const working = (text) => el('div', { className: 'working', attrs: { role: 'status' } }, el('span', { className: 'spinner' }), el('span', { textContent: text }));
+
+let agentLoad = 'wait';    // список: 'wait' — ещё не загружен, 'ok', 'failed' — ни разу не получилось
+let agentsSeq = 0, agentSeq = 0, agentSig = '', agentPoll = 0;
+let agentFocus = false;    // после открытия страницы — фокус на её заголовок
+let agentRouted = false;   // boot закончился — дальше хеш меняет страницу сам
+let agentReturn = null;    // разговор, из которого ушли к агентам: «Назад» вернёт в него
+
+// Перерисовка без потери фокуса: опрос раз в 10 с не должен выбивать клавиатуру с кнопки
+function keepFocus(box, draw) {
+  const active = document.activeElement;
+  const key = box.contains(active) ? active.getAttribute('data-k') : null;
+  draw();
+  if (key && !box.contains(active)) box.querySelector(`[data-k="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+}
+
+async function loadAgents() {
+  const seq = ++agentsSeq;
+  try {
+    const data = await api('/api/agents');
+    if (seq !== agentsSeq) return;
+    state.agents = Array.isArray(data.items) ? data.items : [];
+    if (data.limits) state.agentLimits = { ...state.agentLimits, ...data.limits };
+    agentLoad = 'ok';
+  } catch {
+    if (seq !== agentsSeq) return;
+    if (agentLoad !== 'ok') agentLoad = 'failed'; // при опросе ошибки молчат: показываем то, что было
+  }
+  renderAgents();
+  if (state.agentView === 'list') renderAgentList();
+  else if (state.agentView === 'item') loadAgent(state.agentId, null, true);
+  scheduleAgentPoll();
+}
+
+// Пока какой-то агент выполняется или ждёт очереди, а вкладку видно, — опрашиваем чаще
+function scheduleAgentPoll() {
+  clearTimeout(agentPoll);
+  if (state.agents.some(d => d.current)) agentPoll = setTimeout(() => { if (!document.hidden) loadAgents(); }, 10000);
+}
+
+// Агент изменился (ответ на действие) — в списке, на открытой странице и в боковой панели
+function applyItem(item) {
+  if (!item) return;
+  state.agents = state.agents.some(d => d.id === item.id) ? state.agents.map(d => (d.id === item.id ? item : d)) : [...state.agents, item];
+  if (state.agent?.item.id === item.id) state.agent = { ...state.agent, item };
+  renderAgents();
+  if (state.agentView === 'list') renderAgentList();
+  else if (state.agentView === 'item' && state.agent?.item.id === item.id) renderAgent();
+  scheduleAgentPoll();
+}
+
+// ─── Агенты: боковая панель ─────────────────────────────────────────────────
+const agentDot = (key) => el('span', { className: `agent-dot is-${key}`, attrs: { 'aria-hidden': 'true' } });
+const agentName = (d) => `Агент «${d.name}»: ${STATE_TEXT[d.state] || ''}${d.unread ? ', новое' : ''}`;
+// Метка непрочитанного: по последнему отчёту, у автопаузы — «ошибка»
+function agentPill(d) {
+  if (!d.unread) return null;
+  const kind = (d.paused && d.pausedReason === 'failures') || !PILL_TEXT[d.last?.status] ? 'failed' : d.last.status;
+  return el('span', { className: `agent-new is-${kind}`, textContent: PILL_TEXT[kind] });
+}
+const BADGES = { ok: ['quiet', 'check'], news: ['news', ''], needs_you: ['warn', 'alert'], failed: ['fail', 'alert'], skipped: ['quiet', 'clock'],
+  stopped: ['quiet', 'x'], running: ['run', 'spin'], queued: ['quiet', 'clock'], paused: ['quiet', 'pause'], never: ['quiet', ''] };
+function stateBadge(key) {
+  const [kind, mark] = BADGES[key] || ['quiet', ''];
+  return el('span', { className: `badge badge-${kind}`, html: mark === 'spin' ? '<span class="spinner" aria-hidden="true"></span>' : mark ? icon(mark, 12) : '' }, STATE_TEXT[key] || '');
+}
+
+function renderAgents() {
+  const items = state.agents;
+  const full = agentAtMax();
+  const rows = items.map(d => el('li', {
+    className: `chat-item agent-item${state.agentView === 'item' && state.agentId === d.id ? ' active' : ''}${d.unread ? ' unseen' : ''}${d.paused ? ' paused' : ''}`
+  }, el('button', {
+    className: 'chat-item-open agent-item-open', type: 'button', title: agentName(d),
+    attrs: { 'aria-label': agentName(d), 'data-k': `side:${d.id}` }, on: { click: () => openAgent(d.id) }
+  }, agentDot(d.state), el('span', { className: 'agent-item-name', textContent: d.name }), agentPill(d))));
+  rows.push(el('li', {}, el('button', {
+    id: 'agent-add', className: 'agent-add', type: 'button', html: `${icon('plus', 15)}Новый агент`, title: full ? limitText() : '',
+    attrs: { 'data-k': 'add', ...(full ? { 'aria-disabled': 'true' } : {}) }, on: { click: () => newAgentChat() }
+  })));
+  if (!items.length && agentLoad === 'ok') rows.push(el('li', { className: 'chat-list-empty agent-hint', textContent: 'Агент сам делает работу по расписанию и оставляет короткий отчёт.' }));
+  keepFocus($('agent-list'), () => $('agent-list').replaceChildren(...rows));
+  const news = items.some(d => d.unread);
+  $('menu-btn').classList.toggle('has-news', news);
+  $('menu-btn').setAttribute('aria-label', news ? 'Разговоры — есть новое у агентов' : 'Разговоры');
+}
+
+// ─── Агенты: переходы ───────────────────────────────────────────────────────
+function openAgentList() {
+  if (location.hash !== AGENTS_HASH) location.hash = AGENTS_HASH; // hashchange → route(): страница уже открыта, повторно не грузится
+  showAgent('list');
+}
+function openAgent(id) {
+  const hash = `${AGENTS_HASH}/${enc(id)}`;
+  if (location.hash !== hash) location.hash = hash;
+  showAgent('item', id);
+}
+
+// «+ Новый агент» и «Изменить»: новый обычный разговор со вступлением; помощник сам настроит агента по ответу человека
+function openAgentSetup(intro, mark) {
+  newChat();
+  state.agentSetup = { intro, mark, sessionId: null, sent: false };
+  render();
+  $('input').focus();
+}
+function newAgentChat() {
+  if (agentAtMax()) return toast(limitText());
+  openAgentSetup(NEW_INTRO, agentMark());
+}
+const editAgentChat = (item) => openAgentSetup(editIntro(item), agentMark(item.id));
+
+// Показать обзор или страницу агента вместо переписки
+function showAgent(view, id = null) {
+  const same = state.agentView === view && state.agentId === id;
+  if (!state.agentView) {
+    agentReturn = state.shared ? null : state.currentId;
+    stopDictation();
+    closeShared();
+    state.currentId = null; state.busy = false;
+    resetTurn();
+    $('feed').hidden = true;
+    $('agent-view').hidden = false;
+    // «Этот разговор» на странице агента ничего не значит — панель «Файлы» показывает всю рабочую папку
+    if (state.filesView !== 'all') { state.filesView = 'all'; if (state.panel.open && state.panel.tab === 'files') loadFiles(); }
+  }
+  state.agentView = view; state.agentId = id;
+  if (!same) { state.agent = null; state.agentOpen.clear(); agentSig = ''; agentFocus = true; ++agentSeq; }
+  renderShareBar(); renderSessions(); renderAgents(); closeSidebar();
+  if (same) return;
+  $('agent-view').scrollTop = 0;
+  if (view === 'list') renderAgentList(); else loadAgent(id);
+}
+
+// Вернуться к переписке (newChat и openSession вызывают в начале).
+// Хеш агентов ещё на месте — значит, ушли кнопкой: новая запись в истории, чтобы «Назад» вернул на страницу агентов
+function leaveAgent() {
+  if (location.hash.startsWith(AGENTS_HASH)) history.pushState(null, '', location.pathname + location.search);
+  if (!state.agentView) return;
+  state.agentView = null; state.agentId = null; state.agent = null; state.agentOpen.clear();
+  ++agentSeq;
+  $('agent-view').hidden = true;
+  $('feed').hidden = false;
+  renderShareBar(); renderAgents();
+}
+
+// Хеш → страница: при загрузке и на «Назад»/«Вперёд»
+function route() {
+  const m = /^#\/agents(?:\/([^/?#]+))?\/?$/.exec(location.hash);
+  if (m) return m[1] ? showAgent('item', decodeURIComponent(m[1])) : showAgent('list');
+  if (!state.agentView) return;
+  const back = agentReturn;
+  if (back && state.sessions.some(s => s.id === back)) openSession(back); else newChat();
+}
+
+// ─── Агенты: обзор ──────────────────────────────────────────────────────────
+// Сверху то, что требует внимания: needs_you → failed → news с непрочитанным → идёт/в очереди → остальное → на паузе
+const agentRank = (d) => (d.state === 'needs_you' ? 0 : d.state === 'failed' ? 1 : d.state === 'news' && d.unread ? 2
+  : d.state === 'running' || d.state === 'queued' ? 3 : d.state === 'paused' ? 5 : 4);
+
+function renderAgentList() {
+  const box = $('agent-inner');
+  keepFocus(box, () => box.replaceChildren(...agentListNodes()));
+  if (agentFocus && $('agent-title')) { agentFocus = false; $('agent-title').focus({ preventScroll: true }); }
+}
+
+function agentListNodes() {
+  const title = (text = 'Агенты', cls = 'agent-title') => el('h1', { id: 'agent-title', className: cls, tabIndex: -1, textContent: text });
+  if (agentLoad === 'wait') return [working('Открываем агентов…')];
+  if (agentLoad === 'failed') {
+    return [title(), el('div', { className: 'agent-fail' },
+      el('p', { textContent: 'Не получилось показать агентов. Попробуйте ещё раз.' }),
+      el('button', { className: 'btn-secondary', type: 'button', textContent: 'Обновить', attrs: { 'data-k': 'retry' },
+        on: { click: () => { agentLoad = 'wait'; renderAgentList(); loadAgents(); } } }))];
+  }
+  if (!state.agents.length) {
+    return [el('div', { className: 'welcome agent-welcome' },
+      el('div', { className: 'welcome-mark', html: icon('clock', 28) }),
+      title('Агенты', ''),
+      el('p', { textContent: 'Агент делает за вас то, что нужно регулярно: каждое утро, по будням или раз в неделю. Noos AI сам выполняет работу в назначенное время и оставляет здесь короткий отчёт. Отдельных чатов не будет: заходите, когда удобно, и смотрите, всё ли в порядке и есть ли новости.' }),
+      el('button', { className: 'btn-primary', type: 'button', html: `${icon('plus', 16)}Новый агент`, attrs: { 'data-k': 'create' }, on: { click: () => newAgentChat() } }),
+      el('p', { className: 'agent-welcome-hint', textContent: 'Можно и просто попросить в любом разговоре: «Каждое утро присылай сводку писем».' }))];
+  }
+  const full = agentAtMax();
+  const { max } = state.agentLimits;
+  const sorted = state.agents.map((d, i) => ({ d, i })).sort((a, b) => agentRank(a.d) - agentRank(b.d) || a.i - b.i).map(x => x.d);
+  return [
+    el('div', { className: 'agent-list-head' },
+      el('div', { className: 'agent-head-text' }, title(),
+        el('p', { className: 'agent-lead', textContent: 'Каждый агент сам выполняет свою работу по расписанию и пишет короткий отчёт. Отдельных чатов нет — всё собирается здесь.' })),
+      el('button', { className: 'btn-primary', type: 'button', title: full ? limitText() : '', html: `${icon('plus', 16)}Новый агент`,
+        attrs: { 'data-k': 'create', ...(full ? { 'aria-disabled': 'true' } : {}) }, on: { click: () => newAgentChat() } })),
+    el('ul', { className: 'agent-cards' }, ...sorted.map(agentCard)),
+    state.agents.length >= 3 ? el('p', { className: 'agent-count', textContent: `${state.agents.length} из ${max} ${plural(max, ['агента', 'агентов', 'агентов'])}` }) : null
+  ].filter(Boolean);
+}
+
+function agentCard(d) {
+  const last = d.last;
+  const when = d.paused ? 'На паузе'
+    : [last?.finishedAt ? `Отчёт: ${stamp(last.finishedAt)}` : '', `Следующий: ${nextText(d.nextRunAt)}`].filter(Boolean).join(' · ');
+  return el('li', {}, el('button', { className: `agent-card${d.unread ? ' unseen' : ''}`, type: 'button', attrs: { 'data-k': `card:${d.id}` }, on: { click: () => openAgent(d.id) } },
+    // Метка «новое/ждёт вас/ошибка» повторяла бы значок состояния — на карточке она нужна, только когда они расходятся
+    el('span', { className: 'agent-card-top' }, agentDot(d.state), el('span', { className: 'agent-card-name', textContent: d.name }), stateBadge(d.state),
+      d.state === d.last?.status ? null : agentPill(d)),
+    el('span', { className: 'agent-card-line', textContent: `${schedText(d)} · ${modelByKey(d.model).name}` }),
+    el('span', { className: `agent-card-line agent-card-gist${last ? '' : ' is-empty'}`,
+      textContent: last ? (last.headline ? `«${last.headline}»` : STATE_TEXT[last.status] || '') : STATE_TEXT.never }),
+    el('span', { className: 'agent-card-line', textContent: when })));
+}
+
+// ─── Агенты: страница агента ────────────────────────────────────────────────
+const agentSigOf = () => JSON.stringify(state.agent) + (state.agent?.item.manualReadyAt > Date.now() ? Math.floor(Date.now() / 60000) : '');
+
+// Прочитать агента и его запуски. before — дочитать старые; quiet — тихое обновление уже открытой страницы
+async function loadAgent(id, before = null, quiet = false) {
+  const seq = before ? agentSeq : ++agentSeq;
+  const box = $('agent-inner');
+  if (!quiet && !before) box.replaceChildren(working('Открываем агента…'));
+  let data;
+  try {
+    data = await api(`/api/agents/${enc(id)}${before ? `?before=${enc(before)}` : ''}`);
+  } catch (e) {
+    if (seq !== agentSeq || state.agentView !== 'item' || state.agentId !== id) return;
+    if (before) { toast(e.message); return renderAgent(); } // «Показать ещё» снова доступна
+    if (e.status === 404) { state.agent = null; agentSig = ''; return renderAgentGone(); }
+    if (!quiet || !state.agent) renderAgentError(id);
+    return;
+  }
+  if (seq !== agentSeq || state.agentView !== 'item' || state.agentId !== id || !data?.item) return;
+  const old = state.agent?.item.id === id ? state.agent : null;
+  const runs = Array.isArray(data.runs) ? data.runs : [];
+  if (before && old) {
+    const have = new Set(old.runs.map(r => r.id));
+    state.agent = { item: data.item, runs: old.runs.concat(runs.filter(r => !have.has(r.id))), more: !!data.more };
+  } else {
+    // Обновление: первая страница заново, а уже дочитанные «Показать ещё» запуски остаются ниже
+    const have = new Set(runs.map(r => r.id));
+    const tail = old ? old.runs.filter(r => !have.has(r.id)) : [];
+    state.agent = { item: data.item, runs: runs.concat(tail), more: tail.length ? old.more : !!data.more };
+  }
+  if (state.agents.some(d => d.id === id)) { state.agents = state.agents.map(d => (d.id === id ? data.item : d)); renderAgents(); }
+  if (agentSigOf() !== agentSig) renderAgent();
+  markAgentSeen();
+}
+
+// Пометку «новое» снимаем, только когда человек видит страницу агента
+function markAgentSeen() {
+  const item = state.agent?.item;
+  if (!item?.unread || state.agentView !== 'item' || document.visibilityState !== 'visible') return;
+  item.unread = false;
+  const row = state.agents.find(d => d.id === item.id);
+  if (row) row.unread = false;
+  renderAgents();
+  api(`/api/agents/${enc(item.id)}/seen`, { method: 'POST' }).catch(() => {});
+}
+
+function renderAgentGone() {
+  $('agent-inner').replaceChildren(el('div', { className: 'agent-empty' },
+    el('h1', { id: 'agent-title', className: 'agent-title', tabIndex: -1, textContent: 'Этого агента больше нет.' }),
+    el('button', { className: 'btn-secondary', type: 'button', textContent: 'Все агенты', on: { click: openAgentList } })));
+  if (agentFocus) { agentFocus = false; $('agent-title').focus({ preventScroll: true }); }
+}
+
+function renderAgentError(id) {
+  $('agent-inner').replaceChildren(el('div', { className: 'agent-fail' },
+    el('p', { textContent: 'Не получилось открыть агента.' }),
+    el('button', { className: 'btn-secondary', type: 'button', textContent: 'Обновить', on: { click: () => loadAgent(id) } }),
+    el('button', { className: 'btn-small agent-back', type: 'button', textContent: '← Все агенты', on: { click: openAgentList } })));
+}
+
+function renderAgent() {
+  if (!state.agent) return;
+  const box = $('agent-inner');
+  const { item, runs, more } = state.agent;
+  const report = runs.find(r => r.id === item.last?.runId) || runs.find(r => REPORT.has(r.status));
+  const history = runs.filter(r => r !== report);
+  const nodes = [
+    el('button', { className: 'btn-small agent-back', type: 'button', textContent: '← Все агенты', attrs: { 'data-k': 'back' }, on: { click: openAgentList } }),
+    agentHead(item),
+    agentBanner(item),
+    agentRunning(item),
+    ...agentBrief(item)
+  ];
+  if (!runs.length && !item.current) nodes.push(agentEmpty(item));
+  if (report) nodes.push(el('h2', { className: 'agent-section', textContent: 'Последний отчёт' }), agentReport(item, report));
+  if (history.length) nodes.push(el('h2', { className: 'agent-section', textContent: 'История' }), agentHistory(item, history));
+  if (more && runs.length) {
+    nodes.push(el('button', { className: 'btn-small agent-more', type: 'button', textContent: 'Показать ещё', attrs: { 'data-k': 'more' },
+      on: { click: (e) => { e.currentTarget.disabled = true; loadAgent(item.id, runs[runs.length - 1].id); } } }));
+  }
+  const view = $('agent-view');
+  const top = view.scrollTop; // опрос перерисовывает страницу — человек остаётся там, где читал
+  keepFocus(box, () => box.replaceChildren(...nodes.filter(Boolean)));
+  agentSig = agentSigOf();
+  fitBrief();
+  view.scrollTop = top;
+  if (agentFocus) { agentFocus = false; $('agent-title')?.focus({ preventScroll: true }); }
+}
+
+// Кнопка действия: значок и подпись; на узком экране остаётся значок, подпись — в aria-label
+const agentAct = (name, text, onClick, key) => el('button', {
+  className: 'btn-small agent-act', type: 'button', html: icon(name, 14), title: text, attrs: { 'aria-label': text, 'data-k': key }, on: { click: onClick }
+}, el('span', { className: 'agent-act-text', textContent: text }));
+
+function agentHead(item) {
+  const cur = item.current;
+  const wait = !cur && item.manualReadyAt > Date.now() ? Math.ceil((item.manualReadyAt - Date.now()) / 60000) : 0;
+  const run = el('button', {
+    className: 'btn-small agent-run-now', type: 'button', html: icon('play', 14), disabled: !!cur || wait > 0,
+    title: wait ? `Можно запустить снова через ${wait} мин.` : '', attrs: { 'data-k': 'run' }, on: { click: () => runAgent(item) }
+  }, ...(cur ? [el('span', { textContent: cur.state === 'running' ? 'Выполняется…' : 'В очереди…' })]
+    : [el('span', { className: 'agent-long', textContent: 'Запустить сейчас' }), el('span', { className: 'agent-short', textContent: 'Запустить' })]));
+  return el('header', { className: 'agent-head' },
+    el('div', { className: 'agent-head-text' },
+      el('h1', { id: 'agent-title', className: 'agent-title', tabIndex: -1, textContent: item.name }),
+      el('div', { className: 'agent-meta' },
+        el('span', { className: 'agent-meta-item', html: icon('clock', 14) }, schedText(item)),
+        el('span', { className: 'agent-meta-item', textContent: item.paused ? 'На паузе — не запускается, пока вы не возобновите' : `Следующий запуск: ${nextText(item.nextRunAt)}` }),
+        el('span', { className: 'agent-meta-item', textContent: modelByKey(item.model).name }))),
+    el('div', { className: 'agent-actions' },
+      run,
+      item.paused ? agentAct('play', 'Возобновить', () => pauseAgent(item, false), 'pause') : agentAct('pause', 'Пауза', () => pauseAgent(item, true), 'pause'),
+      agentAct('pencil', 'Изменить', () => editAgentChat(state.agent?.item || item), 'edit'),
+      el('button', { className: 'btn-icon agent-delete', type: 'button', html: icon('trash', 16), title: 'Удалить',
+        attrs: { 'aria-label': `Удалить агента «${item.name}»`, 'data-k': 'delete' }, on: { click: () => deleteAgent(item) } })));
+}
+
+function agentBanner(item) {
+  if (!item.paused) return null;
+  const auto = item.pausedReason === 'failures';
+  return el('div', { className: `agent-banner${auto ? ' is-warn' : ''}`, attrs: { role: 'status' }, html: icon(auto ? 'alert' : 'pause', 16) },
+    el('span', { className: 'agent-banner-text', textContent: auto
+      ? 'Поставлен на паузу: три запуска подряд не получились. Исправьте причину и нажмите «Возобновить».'
+      : 'Агент на паузе — Noos AI его не запускает.' }),
+    el('button', { className: 'btn-small', type: 'button', html: icon('play', 14), attrs: { 'data-k': 'resume' }, on: { click: () => pauseAgent(item, false) } }, 'Возобновить'));
+}
+
+// Чего ждёт запуск в очереди
+function waitText(cur) {
+  switch (cur.waitReason) {
+    case 'server': return `Сейчас на сервере работают другие сотрудники. Агент запустится, как только освободится место — не позже ${mskClock(cur.waitUntil)}.`;
+    case 'busy': return 'Ждёт, пока Noos AI закончит работу в вашем разговоре. Потом запустится сам.';
+    case 'model': return cur.waitUntil ? `Ждёт, пока у модели снимется лимит — до ${mskClock(cur.waitUntil)}.` : 'Ждёт, пока у модели снимется лимит.';
+    default: return 'В очереди — агенты выполняются по одному. Обычно это несколько минут.';
+  }
+}
+
+function agentRunning(item) {
+  const cur = item.current;
+  if (!cur) return null;
+  const running = cur.state === 'running';
+  return el('div', { className: `agent-running${running ? '' : ' is-waiting'}`, attrs: { role: 'status', 'aria-live': 'polite' },
+    html: running ? '<span class="spinner" aria-hidden="true"></span>' : icon('clock', 16) },
+  el('span', { className: 'agent-running-text' }, running ? 'Выполняется' : 'В очереди',
+    el('span', { className: 'agent-running-sub', textContent: running
+      ? `Начато в ${mskClock(cur.since)}. Обычно это несколько минут — страницу можно закрыть.` : waitText(cur) })),
+  el('button', { className: 'btn-small', type: 'button', textContent: running ? 'Остановить' : 'Отменить запуск', attrs: { 'data-k': 'cancel' },
+    on: { click: () => cancelAgent(item) } }));
+}
+
+// Задание агента: три строки, остальное — по кнопке (она есть, только если текст не помещается)
+function agentBrief(item) {
+  const open = state.agentOpen.has('brief');
+  return [
+    el('div', { id: 'agent-brief', className: `agent-brief${open ? '' : ' clamped'}` }, el('div', { className: 'agent-brief-text', textContent: item.instruction || '' })),
+    el('button', { className: 'agent-brief-toggle', type: 'button', hidden: true, textContent: open ? 'Свернуть' : 'Показать полностью',
+      attrs: { 'aria-expanded': String(open), 'aria-controls': 'agent-brief', 'data-k': 'brief' },
+      on: { click: () => { if (open) state.agentOpen.delete('brief'); else state.agentOpen.add('brief'); renderAgent(); } } })
+  ];
+}
+function fitBrief() {
+  const text = $('agent-brief')?.firstElementChild;
+  const toggle = $('agent-brief')?.nextElementSibling;
+  if (toggle) toggle.hidden = !(state.agentOpen.has('brief') || text.scrollHeight > text.clientHeight + 1);
+}
+
+function agentEmpty(item) {
+  return el('div', { className: 'agent-empty' },
+    el('p', { textContent: item.nextRunAt && !item.paused ? `Здесь появятся отчёты. Первый запуск — ${nextText(item.nextRunAt)}.` : 'Здесь появятся отчёты.' }),
+    el('button', { className: 'btn-secondary', type: 'button', html: icon('play', 16), disabled: item.manualReadyAt > Date.now(),
+      attrs: { 'data-k': 'run-empty' }, on: { click: () => runAgent(item) } }, 'Запустить сейчас'));
+}
+
+const runAt = (run) => run.finishedAt || run.slotAt || run.startedAt || 0;
+function runTime(run, className) {
+  const ms = runAt(run);
+  if (!ms) return null;
+  return el('time', { className, textContent: stamp(ms), dateTime: new Date(ms).toISOString(), title: new Date(ms).toLocaleString('ru-RU') });
+}
+const workedText = (ms) => (ms < 60000 ? 'Работал меньше минуты' : `Работал ${Math.round(ms / 60000)} мин`);
+const FIX_EDIT = ['model_limit', 'model_balance', 'timeout'];
+const FIX_RUN = ['sandbox_start', 'interrupted', 'error', 'no_report'];
+
+// Начинка отчёта: что нужно от человека или почему не получилось, сам отчёт и кнопки
+function runParts(item, run) {
+  if (run.status === 'skipped' || run.status === 'stopped') {
+    return [el('p', { className: 'agent-run-reason', textContent: run.reasonText || run.headline || STATE_TEXT[run.status] })];
+  }
+  const nodes = [];
+  if (run.status === 'needs_you' && run.needs) {
+    nodes.push(el('div', { className: 'agent-callout is-needs_you', html: icon('alert', 16) },
+      el('div', { className: 'agent-callout-text' }, el('strong', { textContent: 'Что нужно от вас' }), el('div', { className: 'md', html: renderMarkdown(run.needs) }))));
+  }
+  if (run.status === 'failed' && run.reasonText) nodes.push(el('div', { className: 'agent-callout is-failed', html: icon('alert', 16) }, el('span', { textContent: run.reasonText })));
+  if (run.summary) nodes.push(el('div', { className: 'agent-report-body md', html: renderMarkdown(run.summary) }));
+  const buttons = [];
+  if (run.status === 'failed' && FIX_EDIT.includes(run.reason)) {
+    buttons.push(el('button', { className: 'btn-small', type: 'button', html: icon('pencil', 14), attrs: { 'data-k': `fix:${run.id}` },
+      on: { click: () => editAgentChat(state.agent?.item || item) } }, 'Изменить'));
+  }
+  if (run.status === 'failed' && FIX_RUN.includes(run.reason)) {
+    buttons.push(el('button', { className: 'btn-small', type: 'button', html: icon('play', 14), disabled: !!item.current || item.manualReadyAt > Date.now(),
+      attrs: { 'data-k': `fix:${run.id}` }, on: { click: () => runAgent(item) } }, 'Запустить сейчас'));
+  }
+  if (run.canDiscuss) {
+    const answer = run.status === 'needs_you' && !run.discussed;
+    buttons.push(el('button', { className: answer ? 'btn-primary' : 'btn-small', type: 'button', html: icon('message', 14), attrs: { 'data-k': `talk:${run.id}` },
+      on: { click: (e) => discussRun(item, run, e.currentTarget) } }, run.discussed ? 'Открыть разговор' : answer ? 'Открыть и ответить' : 'Обсудить'));
+  }
+  const note = run.startedAt && run.finishedAt ? workedText(run.finishedAt - run.startedAt) : '';
+  if (note || buttons.length) nodes.push(el('div', { className: 'agent-report-foot' }, note ? el('span', { className: 'agent-foot-note', textContent: note }) : null, ...buttons));
+  return nodes;
+}
+
+function agentReport(item, run) {
+  const head = `agent-report-${run.id}`;
+  return el('article', { className: `agent-report is-${run.status}`, attrs: { 'aria-labelledby': head } },
+    el('div', { className: 'agent-report-head', id: head }, stateBadge(run.status),
+      el('span', { className: 'agent-report-time' }, runTime(run, ''), run.trigger === 'manual' ? ' · вручную' : '')),
+    ...runParts(item, run));
+}
+
+// История: новые сверху; три и больше «Всё в порядке» подряд — одной строкой, пока её не раскроют
+function agentHistory(item, runs) {
+  const list = el('ol', { className: 'agent-history' });
+  for (let i = 0; i < runs.length;) {
+    let j = i;
+    while (j < runs.length && runs[j].status === 'ok') j++;
+    const n = j - i;
+    const key = `g:${runs[i].id}`;
+    if (n >= 3 && !state.agentOpen.has(key)) {
+      const first = runs[i].id;
+      list.append(el('li', { className: 'agent-run agent-run-group is-ok' }, agentDot('ok'),
+        el('button', { className: 'steps-more', type: 'button', attrs: { 'data-k': key }, textContent: `Всё в порядке — ${n} ${plural(n, ['запуск', 'запуска', 'запусков'])}`,
+          on: { click: () => { state.agentOpen.add(key); renderAgent(); $('agent-inner').querySelector(`[data-k="${CSS.escape(`run:${first}`)}"]`)?.focus(); } } })));
+      i = j;
+      continue;
+    }
+    for (const end = Math.max(j, i + 1); i < end; i++) list.append(runRow(item, runs[i]));
+  }
+  return list;
+}
+
+function runRow(item, run) {
+  const open = state.agentOpen.has(run.id);
+  const body = `agent-run-${run.id}`;
+  const head = el('button', {
+    className: 'agent-run-head', type: 'button', attrs: { 'aria-expanded': String(open), 'data-k': `run:${run.id}`, ...(open ? { 'aria-controls': body } : {}) },
+    on: { click: () => { if (open) state.agentOpen.delete(run.id); else state.agentOpen.add(run.id); renderAgent(); } }
+  }, runTime(run, 'agent-run-time'),
+  el('span', { className: 'agent-run-status', textContent: STATE_TEXT[run.status] || '' }),
+  el('span', { className: 'agent-run-gist', textContent: run.headline || '' }));
+  head.insertAdjacentHTML('beforeend', icon('chevron', 14));
+  return el('li', { className: `agent-run is-${run.status}` }, agentDot(run.status), head,
+    open ? el('div', { className: 'agent-run-body md', id: body }, ...runParts(item, run)) : null);
+}
+
+// ─── Агенты: действия ───────────────────────────────────────────────────────
+async function agentCall(path, options, done) {
+  try {
+    const data = await api(`/api/agents/${path}`, options);
+    applyItem(data.item);
+    if (done) toast(typeof done === 'function' ? done(data.item) : done);
+    if (state.agentView === 'item') loadAgent(state.agentId, null, true); // новые запуски и запись «Остановлено»
+  } catch (e) { toast(e.message); }
+}
+const runAgent = (item) => agentCall(`${enc(item.id)}/run`, { method: 'POST' }, 'Запускаем…');
+const pauseAgent = (item, paused) => agentCall(enc(item.id), { method: 'PATCH', body: { paused } },
+  paused ? 'Агент на паузе' : (it) => `Агент снова работает. Следующий запуск — ${nextText(it?.nextRunAt)}`);
+const cancelAgent = (item) => agentCall(`${enc(item.id)}/cancel`, { method: 'POST' }, item.current?.state === 'running' ? 'Запуск остановлен' : 'Запуск отменён');
+
+async function deleteAgent(item) {
+  if (!confirm(`Удалить агента «${item.name}»? Отчёты удалятся вместе с ним, вернуть будет нельзя. Разговоры, начатые кнопкой «Обсудить», останутся.`)) return;
+  try {
+    await api(`/api/agents/${enc(item.id)}`, { method: 'DELETE' });
+    state.agents = state.agents.filter(d => d.id !== item.id);
+    // Страницы удалённого больше нет — «Назад» не должен вести на неё
+    history.replaceState(null, '', AGENTS_HASH);
+    showAgent('list');
+    toast('Агент удалён');
+    scheduleAgentPoll();
+  } catch (e) { toast(e.message); }
+}
+
+// «Обсудить»: скрытый разговор запуска становится обычным. Если его уже нет — отчёт вставляется в новое сообщение
+async function discussRun(item, run, btn) {
+  btn.disabled = true;
+  try {
+    const data = await api(`/api/agents/${enc(item.id)}/runs/${enc(run.id)}/discuss`, { method: 'POST' });
+    if (data.sessionId) {
+      await loadSessions();
+      openSession(data.sessionId);
+    } else if (data.draft) {
+      newChat();
+      $('input').value = data.draft;
+      autosize();
+      toast('Этот запуск уже не открыть как разговор — текст отчёта вставлен в новое сообщение.');
+    }
+  } catch (e) {
+    toast(e.message);
+    if (btn.isConnected) btn.disabled = false;
+  }
+}
+
+// ─── Агенты: начало ─────────────────────────────────────────────────────────
+function initAgents() {
+  $('agent-label').addEventListener('click', openAgentList);
+  window.addEventListener('hashchange', () => { if (agentRouted) route(); });
+  window.addEventListener('resize', () => { if (state.agentView === 'item') fitBrief(); });
 }
 
 // ─── Сервисы ────────────────────────────────────────────────────────────────
@@ -1818,7 +2418,7 @@ function syncPanel() {
   if (open && tab === 'files') loadFiles();
 }
 // Панель меняет ширину переписки — возвращаем её к последнему сообщению
-const stickBottom = () => requestAnimationFrame(() => { const f = $('feed'); f.scrollTop = f.scrollHeight; });
+const stickBottom = () => requestAnimationFrame(() => { if (state.agentView) return; const f = $('feed'); f.scrollTop = f.scrollHeight; });
 function openPanel(tab) { state.panel.open = true; state.panel.tab = tab; syncPanel(); stickBottom(); }
 // Закрытая панель в следующий раз открывается обычной: открывшись сама, развёрнутая закрыла бы переписку
 function closePanel() { Object.assign(state.panel, { open: false, max: false, unread: false }); syncPanel(); stickBottom(); }
@@ -2014,6 +2614,7 @@ function initStatic() {
   $('share-close').addEventListener('click', closeShare);
   $('share-modal').addEventListener('mousedown', (e) => { if (e.target === e.currentTarget) closeShare(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('share-modal').hidden) closeShare(); });
+  initAgents();
 
   $('menu-btn').addEventListener('click', toggleSidebar);
   $('backdrop').addEventListener('click', closeSidebar);
@@ -2066,7 +2667,7 @@ function initStatic() {
   document.addEventListener('visibilitychange', () => {
     if (screenWanted()) connectScreen(); else disconnectScreen();
     if (!document.hidden && state.currentId) scheduleRefetch(0);
-    if (!document.hidden) loadShares();
+    if (!document.hidden) { loadShares(); loadAgents(); }
     checkVersion();
   });
   for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, onAction, { capture: true, passive: true });
@@ -2074,7 +2675,7 @@ function initStatic() {
   // Пока человек что-то делает на странице, рабочее место не засыпает. Ушёл — перестаём его держать и отключаем экран помощника.
   setInterval(() => {
     checkVersion();
-    if (!document.hidden) loadShares(); // не поделились ли со мной чем-то новым (рабочее место это не будит)
+    if (!document.hidden) { loadShares(); loadAgents(); } // не поделились ли со мной чем-то новым, что с агентами (рабочее место это не будит)
     if (state.asleep) return;
     if (isPresent()) fetch(guest() ? `${sharedBase()}/ping` : '/api/ping', { method: 'POST', headers: { 'X-Portal-Wake': 'user' } }).catch(() => {});
     else if (rfb && !document.hidden) { screenPaused = true; disconnectScreen(); }
@@ -2087,7 +2688,7 @@ function initStatic() {
 const PAGE_V = new URL(import.meta.url).searchParams.get('v');
 let pageOutdated = false;
 const quietForReload = () => !state.busy && !state.pendingUser && !state.asks.length && !dictation
-  && !$('input').value.trim() && !state.attachments.length;
+  && !$('input').value.trim() && !state.attachments.length && !(state.agentSetup && !state.agentSetup.sent); // вступление агента перезагрузка бы стёрла
 async function checkVersion() {
   if (!PAGE_V) return;
   try {
@@ -2122,6 +2723,8 @@ async function boot() {
   } catch {
     return fail('Нет связи с сервером', 'Проверьте интернет и попробуйте ещё раз.');
   }
+  const agents = loadAgents(); // агентам рабочее место не нужно
+  agentRouted = false;
   try {
     await start();
   } catch (e) {
@@ -2130,10 +2733,12 @@ async function boot() {
   cover.hidden = true;
   connectEvents();
   loadPeople();
-  await Promise.all([loadSessions(), loadShares()]);
+  await Promise.all([loadSessions(), loadShares(), agents]);
   loadModelState();
   render();
-  $('input').focus();
+  agentRouted = true;
+  route();
+  if (!state.agentView) $('input').focus();
 }
 
 initStatic();
