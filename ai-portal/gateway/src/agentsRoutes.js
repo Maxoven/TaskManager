@@ -65,11 +65,16 @@ module.exports = function agentsRoutes(app, { requireSession, json, containers }
     res.json({ item: store.itemView(it), runs: page.map(store.runView), more: from + PAGE < runs.length });
   }));
 
-  // Со страницы — только пауза и возобновление: остальное человек меняет, попросив помощника («Изменить» открывает разговор)
+  // Со страницы — только пауза и возобновление и отчёты на почту: остальное человек меняет, попросив помощника
+  // («Изменить» открывает разговор)
   app.patch('/api/agents/:id', requireSession, json, route('edit', async (req, res, uid) => {
     need(uid, req.params.id);
-    if (typeof req.body?.paused !== 'boolean') throw new AgentError('Здесь можно только поставить агента на паузу или возобновить.');
-    await store.setPaused(uid, req.params.id, req.body.paused, { owner: ownerOf(req) });
+    const { paused, email } = req.body || {};
+    if (typeof paused !== 'boolean' && typeof email !== 'string') {
+      throw new AgentError('Здесь можно только поставить агента на паузу, возобновить или выбрать, какие отчёты присылать на почту.');
+    }
+    if (typeof email === 'string') await store.setEmail(uid, req.params.id, email);
+    if (typeof paused === 'boolean') await store.setPaused(uid, req.params.id, paused, { owner: ownerOf(req) });
     res.json({ item: view(uid, req.params.id) });
   }, { edit: true }));
 

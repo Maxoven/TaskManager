@@ -32,6 +32,13 @@ const SCHEDULE = {
   required: ['kind']
 };
 const ID = { type: 'string', description: 'Agent id from list (or from «[[агент: изменить <id>]]»)' };
+const EMAIL = {
+  type: 'string', enum: ['off', 'important', 'all'],
+  description: 'Reports by email to the owner\'s work address, sent by the portal after each run: off (default) — none; important — '
+    + 'only when there is news, the owner must decide, or the run failed; all — every report, including «nothing new». Set it only '
+    + 'when the owner asks for reports by email («присылай на почту»): important unless they want every report. Do not write '
+    + 'emailing the owner into the instruction — the portal does it.'
+};
 
 function tools() {
   const models = require('./agents').allowedModels();
@@ -52,21 +59,23 @@ function tools() {
         + 'for confirmation, then tell them its name, what it does, the schedule in words, and that it and its reports are in «Агенты» '
         + 'on the left, where they can pause or delete it. Write the instruction in Russian as a standalone task with everything a run '
         + 'needs: each run starts without this conversation. A run sends emails, publishes or deletes only what the instruction '
-        + 'explicitly says (e.g. «отправляй отчёт начальнику каждый понедельник»); otherwise it prepares drafts.',
+        + 'explicitly says (e.g. «отправляй отчёт начальнику каждый понедельник»); otherwise it prepares drafts. To get the reports '
+        + 'by email themselves, set email instead.',
       inputSchema: {
         type: 'object',
         properties: {
           name: { type: 'string', description: 'Short name in Russian, up to 60 characters' },
           instruction: { type: 'string', description: 'What to do on every run, in Russian, 10–2000 characters' },
           schedule: SCHEDULE,
-          model: MODEL
+          model: MODEL,
+          email: EMAIL
         },
         required: ['name', 'instruction', 'schedule']
       }
     },
     {
       name: 'update',
-      description: 'Change an agent: any of name, instruction, schedule, model. The instruction is replaced as a whole — send the full '
+      description: 'Change an agent: any of name, instruction, schedule, model, email. The instruction is replaced as a whole — send the full '
         + 'new text. Tell the person what changed.',
       inputSchema: {
         type: 'object',
@@ -75,7 +84,8 @@ function tools() {
           name: { type: 'string', description: 'Short name in Russian, up to 60 characters' },
           instruction: { type: 'string', description: 'The full new task in Russian, 10–2000 characters' },
           schedule: SCHEDULE,
-          model: MODEL
+          model: MODEL,
+          email: EMAIL
         },
         required: ['id']
       }
@@ -179,7 +189,7 @@ const padHour = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(t ?? '').tr
 // Поля агента от модели: время — к четверти часа, часы окна — с ведущим нулём. Чего нет — того нет (для update).
 function cleanArgs(args) {
   const out = {};
-  for (const k of ['name', 'instruction', 'model']) if (args?.[k] !== undefined) out[k] = args[k];
+  for (const k of ['name', 'instruction', 'model', 'email']) if (args?.[k] !== undefined) out[k] = args[k];
   if (args?.schedule !== undefined) {
     const s = args.schedule && typeof args.schedule === 'object' ? { ...args.schedule } : args.schedule;
     if (s && typeof s === 'object') {
@@ -209,6 +219,8 @@ function needId(store, userId, args) {
 
 const nextText = (store, it) => (it.paused ? 'на паузе' : it.nextSlotAt ? `следующий запуск — ${store.whenPhrase(it.nextSlotAt)} (по Москве)` : 'по расписанию');
 const WHERE = 'Агент и его отчёты — в разделе «Агенты» слева, там его можно поставить на паузу или удалить.';
+const MAIL_TEXT = { off: 'отчёты на почту не приходят', important: 'на почту приходят важные отчёты', all: 'на почту приходят все отчёты' };
+const mailText = (it, email) => `${MAIL_TEXT[it.email || 'off']}${it.email && it.email !== 'off' && email ? ` (${email})` : ''}`;
 
 function list(userId) {
   const store = require('./agents');
@@ -217,7 +229,7 @@ function list(userId) {
   return items.map(it => {
     const v = store.itemView(it);
     return [it.id, it.name, v.scheduleText, v.state, v.last ? `last: ${v.last.headline}` : 'no reports yet',
-      v.nextRunAt ? `next run: ${store.stamp(v.nextRunAt)}` : 'paused'].join(' · ');
+      v.nextRunAt ? `next run: ${store.stamp(v.nextRunAt)}` : 'paused', `email: ${v.email}`].join(' · ');
   }).join('\n');
 }
 
@@ -225,10 +237,12 @@ async function create(userId, args) {
   await ownerOnly(userId, true);
   if (!allow('create', userId, CREATE_LIMIT)) throw new ToolError('Too many agents created in one hour. Wait and tell the owner.');
   const store = require('./agents');
-  const item = await store.create(userId, cleanArgs(args), { via: 'chat', owner: await ownerInfo(userId) });
-  console.log(`[агенты] u${userId} «${item.name}»: создан помощником (${item.schedule.kind}, ${item.model})`);
+  const owner = await ownerInfo(userId);
+  const item = await store.create(userId, cleanArgs(args), { via: 'chat', owner });
+  console.log(`[агенты] u${userId} «${item.name}»: создан помощником (${item.schedule.kind}, ${item.model}, почта: ${item.email})`);
   return `Готово: агент «${item.name}» создан. Расписание: ${store.scheduleText(item.schedule).toLowerCase()}, `
-    + `${item.nextSlotAt ? `первый запуск — ${store.whenPhrase(item.nextSlotAt)} (по Москве)` : 'первый запуск — по расписанию'}. ${WHERE}`;
+    + `${item.nextSlotAt ? `первый запуск — ${store.whenPhrase(item.nextSlotAt)} (по Москве)` : 'первый запуск — по расписанию'}; `
+    + `${mailText(item, owner?.email)}. ${WHERE}`;
 }
 
 async function change(userId, args, what) {
@@ -241,7 +255,8 @@ async function change(userId, args, what) {
     const { item, changed } = await store.update(userId, it.id, cleanArgs(args), { owner });
     if (!changed.length) return `Ничего не изменилось: агент «${item.name}» уже такой.`;
     console.log(`[агенты] u${userId} «${item.name}»: изменён помощником (${changed.join(', ')})`);
-    return `Готово: агент «${item.name}» изменён. Расписание: ${store.scheduleText(item.schedule).toLowerCase()}, ${nextText(store, item)}.`;
+    return `Готово: агент «${item.name}» изменён. Расписание: ${store.scheduleText(item.schedule).toLowerCase()}, ${nextText(store, item)}; `
+      + `${mailText(item, owner?.email)}.`;
   }
   if (what === 'delete') {
     await require('./agentsRunner').remove(userId, it.id, { owner });

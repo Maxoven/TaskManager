@@ -18,6 +18,10 @@ const MSK = 3 * 3600e3;
 const TIME_RE = /^([01]\d|2[0-3]):(00|15|30|45)$/;
 const HOUR_RE = /^([01]\d|2[0-3]):00$/;
 const REPORT = new Set(['ok', 'news', 'needs_you', 'failed']);
+// Отчёты на почту: off — не присылать, important — есть новости, ждёт решения, не получилось; all — и «всё в порядке»
+const EMAIL = new Set(['off', 'important', 'all']);
+const EMAIL_IMPORTANT = new Set(['news', 'needs_you', 'failed']);
+const mailWanted = (email, status) => (email === 'all' ? REPORT.has(status) : email === 'important' && EMAIL_IMPORTANT.has(status));
 // За эти причины неудачи агент копит счёт до автопаузы; лимит и запас модели, обновление портала и пропуски не считаются
 const COUNTED = new Set(['timeout', 'sandbox_start', 'account', 'no_report', 'error']);
 const HIDDEN_MAX = 60;
@@ -161,6 +165,10 @@ function validate(body, { partial = false } = {}) {
     const model = b.model === undefined || b.model === null ? defaultModel() : b.model;
     if (typeof model !== 'string' || !allowedModels().includes(model)) throw new AgentError('Эта модель недоступна для агентов.');
     out.model = model;
+  }
+  if (b.email !== undefined && b.email !== null) {
+    if (!EMAIL.has(b.email)) throw new AgentError('Отчёты на почту: off, important или all.');
+    out.email = b.email;
   }
   return out;
 }
@@ -397,7 +405,7 @@ async function create(uid, body, { via = 'chat', owner = null, now = Date.now() 
     checkLimits(tx.data.items, fields.schedule);
     let id; do id = newId(); while (tx.item(id));
     const item = {
-      id, ...fields, paused: false, pausedReason: null, pausedAt: null, createdAt: now, updatedAt: now, instructionAt: now,
+      id, email: 'off', ...fields, paused: false, pausedReason: null, pausedAt: null, createdAt: now, updatedAt: now, instructionAt: now,
       createdVia: via, nextSlotAt: nextAfter(fields.schedule, now), seenAt: now, failStreak: 0, lastManualAt: 0, last: null, current: null
     };
     tx.data.items.push(item);
@@ -409,7 +417,7 @@ async function create(uid, body, { via = 'chat', owner = null, now = Date.now() 
 // Правка агента помощником: любые из name, instruction, schedule, model. → агент после правки и что поменялось
 async function update(uid, pid, body, { owner = null, now = Date.now() } = {}) {
   const f = validate(body, { partial: true });
-  if (!Object.keys(f).length) throw new AgentError('Нечего менять: передайте name, instruction, schedule или model.');
+  if (!Object.keys(f).length) throw new AgentError('Нечего менять: передайте name, instruction, schedule, model или email.');
   return change(uid, (tx) => {
     const it = tx.item(pid);
     if (!it) throw new AgentError(NOT_FOUND, 404);
@@ -419,12 +427,24 @@ async function update(uid, pid, body, { owner = null, now = Date.now() } = {}) {
     // Новая задача: следующие запуски видят только отчёты после правки
     if (f.instruction !== undefined && f.instruction !== it.instruction) { it.instruction = f.instruction; it.instructionAt = now; changed.push('instruction'); }
     if (f.model !== undefined && f.model !== it.model) { it.model = f.model; changed.push('model'); }
+    if (f.email !== undefined && f.email !== (it.email || 'off')) { it.email = f.email; changed.push('email'); }
     if (f.schedule && JSON.stringify(f.schedule) !== JSON.stringify(it.schedule)) {
       it.schedule = f.schedule; it.nextSlotAt = nextAfter(f.schedule, now); changed.push('schedule');
     }
     it.updatedAt = now;
     setOwner(tx.data, owner, now);
     return { item: it, changed };
+  });
+}
+
+// Отчёты на почту со страницы: off / important / all. → агент после правки
+function setEmail(uid, pid, email, { now = Date.now() } = {}) {
+  if (!EMAIL.has(email)) throw new AgentError('Отчёты на почту: off, important или all.');
+  return change(uid, (tx) => {
+    const it = tx.item(pid);
+    if (!it) throw new AgentError(NOT_FOUND, 404);
+    if ((it.email || 'off') !== email) Object.assign(it, { email, updatedAt: now });
+    return it;
   });
 }
 
@@ -487,6 +507,7 @@ function itemView(it) {
   const manualReadyAt = it.lastManualAt ? it.lastManualAt + MANUAL_COOLDOWN_MS : 0;
   return {
     id: it.id, name: it.name, instruction: it.instruction, schedule: it.schedule, scheduleText: scheduleText(it.schedule), model: it.model,
+    email: it.email || 'off',
     paused: !!it.paused, pausedReason: it.pausedReason || null, pausedAt: it.pausedAt || null,
     state: it.current ? it.current.state : it.paused ? 'paused' : it.last ? it.last.status : 'never',
     unread: unreadOf(it),
@@ -511,7 +532,7 @@ function runView(r) {
 const limitsView = () => ({ max: P.maxPerUser, hoursMax: P.hoursPerUser, models: allowedModels() });
 
 module.exports = {
-  AgentError, NOT_FOUND, MODELS, modelBody, allowedModels, MSK, REPORT, COUNTED, HIDDEN_MAX, MANUAL_COOLDOWN_MS, ID_RE,
+  AgentError, NOT_FOUND, MODELS, modelBody, allowedModels, MSK, REPORT, COUNTED, EMAIL, mailWanted, setEmail, HIDDEN_MAX, MANUAL_COOLDOWN_MS, ID_RE,
   nextAfter, lastAtOrBefore, slotsOfDay, jitterOf, scheduleText, validate, cleanSchedule, checkLimits,
   timeOf, stamp, dayShort, dayStart, whenPhrase, reasonInfo, makeRecord, reasonRecord,
   change, create, update, setPaused, finishInTx, applyResult, setOwner, queuedCurrent, manualCurrent, newId,

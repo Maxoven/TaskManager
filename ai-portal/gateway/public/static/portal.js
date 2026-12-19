@@ -36,7 +36,8 @@ const ICONS = {
   play: '<path d="M8 5.8v12.4a.8.8 0 0 0 1.2.7l9.6-6.2a.8.8 0 0 0 0-1.4L9.2 5.1a.8.8 0 0 0-1.2.7z"/>',
   pause: '<path d="M9 6v12M15 6v12"/>',
   pencil: '<path d="M14.5 5.5l4 4M4.5 19.5l1-4.5L15.8 4.7a1.6 1.6 0 0 1 2.3 0l1.2 1.2a1.6 1.6 0 0 1 0 2.3L9 18.5z"/>',
-  message: '<path d="M5 5.5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8.5L6 20v-3.5H5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z"/>'
+  message: '<path d="M5 5.5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8.5L6 20v-3.5H5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z"/>',
+  mail: '<rect x="3.5" y="5.5" width="17" height="13" rx="1.5"/><path d="M4 7l8 6 8-6"/>'
 };
 const icon = (name, size = 16) =>
   `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
@@ -2005,13 +2006,26 @@ function agentHead(item) {
       el('div', { className: 'agent-meta' },
         el('span', { className: 'agent-meta-item', html: icon('clock', 14) }, schedText(item)),
         el('span', { className: 'agent-meta-item', textContent: item.paused ? 'На паузе — не запускается, пока вы не возобновите' : `Следующий запуск: ${nextText(item.nextRunAt)}` }),
-        el('span', { className: 'agent-meta-item', textContent: modelByKey(item.model).name }))),
+        el('span', { className: 'agent-meta-item', textContent: modelByKey(item.model).name }),
+        agentMailPick(item))),
     el('div', { className: 'agent-actions' },
       run,
       item.paused ? agentAct('play', 'Возобновить', () => pauseAgent(item, false), 'pause') : agentAct('pause', 'Пауза', () => pauseAgent(item, true), 'pause'),
       agentAct('pencil', 'Изменить', () => editAgentChat(state.agent?.item || item), 'edit'),
       el('button', { className: 'btn-icon agent-delete', type: 'button', html: icon('trash', 16), title: 'Удалить',
         attrs: { 'aria-label': `Удалить агента «${item.name}»`, 'data-k': 'delete' }, on: { click: () => deleteAgent(item) } })));
+}
+
+// Какие отчёты агента приходят на почту: портал шлёт их с общего адреса на адрес учётки
+const MAIL_CHOICES = [['off', 'не присылать'], ['important', 'важные'], ['all', 'все']];
+function agentMailPick(item) {
+  const pick = el('select', { className: 'agent-mail-select', attrs: { 'data-k': 'mail', 'aria-label': 'Отчёты на почту' },
+    on: { change: (e) => mailAgent(item, e.currentTarget.value) } },
+    ...MAIL_CHOICES.map(([v, t]) => el('option', { value: v, textContent: t })));
+  pick.value = item.email || 'off';
+  return el('label', { className: 'agent-meta-item agent-mail', html: icon('mail', 14),
+    title: 'Важные — когда есть новости, нужно ваше решение или не получилось. Письма приходят на адрес вашей учётки.' },
+  el('span', { textContent: 'На почту:' }), pick);
 }
 
 function agentBanner(item) {
@@ -2161,11 +2175,16 @@ async function agentCall(path, options, done) {
     applyItem(data.item);
     if (done) toast(typeof done === 'function' ? done(data.item) : done);
     if (state.agentView === 'item') loadAgent(state.agentId, null, true); // новые запуски и запись «Остановлено»
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    toast(e.message);
+    if (options.body?.email && state.agentView === 'item') renderAgent(); // выбор не сохранился — вернуть прежний
+  }
 }
 const runAgent = (item) => agentCall(`${enc(item.id)}/run`, { method: 'POST' }, 'Запускаем…');
 const pauseAgent = (item, paused) => agentCall(enc(item.id), { method: 'PATCH', body: { paused } },
   paused ? 'Агент на паузе' : (it) => `Агент снова работает. Следующий запуск — ${nextText(it?.nextRunAt)}`);
+const MAIL_DONE = { off: 'Отчёты на почту выключены', important: 'На почту будут приходить важные отчёты', all: 'На почту будут приходить все отчёты' };
+const mailAgent = (item, email) => agentCall(enc(item.id), { method: 'PATCH', body: { email } }, MAIL_DONE[email]);
 const cancelAgent = (item) => agentCall(`${enc(item.id)}/cancel`, { method: 'POST' }, item.current?.state === 'running' ? 'Запуск остановлен' : 'Запуск отменён');
 
 async function deleteAgent(item) {
