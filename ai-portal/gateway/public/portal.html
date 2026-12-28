@@ -22,18 +22,18 @@
   <div class="app">
     <header class="app-header">
       <div class="app-header-inner">
-        <button class="btn-icon menu-btn" id="menu-btn" type="button" aria-label="Разговоры"></button>
+        <button class="btn-icon menu-btn" id="menu-btn" type="button" aria-label="Разговоры" aria-controls="sidebar" aria-expanded="false"></button>
         <span class="logo">
           <span class="logo-mark" id="logo-mark"></span>
           <span class="logo-text">Noos AI</span>
         </span>
         <div class="app-header-right">
-          <button class="header-toggle" id="share-btn" type="button" aria-pressed="false" hidden></button>
-          <button class="header-toggle" id="toggle-screen" type="button" aria-pressed="false"></button>
-          <button class="header-toggle" id="toggle-files" type="button" aria-pressed="false"></button>
-          <button class="header-toggle" id="services-btn" type="button"></button>
+          <button class="header-toggle" id="share-btn" type="button" aria-label="Поделиться" title="Поделиться" aria-pressed="false" hidden></button>
+          <button class="header-toggle" id="toggle-screen" type="button" aria-label="Экран Noos AI" title="Экран Noos AI" aria-pressed="false"></button>
+          <button class="header-toggle" id="toggle-files" type="button" aria-label="Файлы" title="Файлы" aria-pressed="false"></button>
+          <button class="header-toggle" id="services-btn" type="button" aria-label="Сервисы" title="Сервисы"></button>
           <span class="user-chip" id="user-chip" hidden><span class="avatar" id="avatar"></span><span class="user-chip-name" id="user-name"></span></span>
-          <button class="btn-ghost btn-logout" id="logout-btn" type="button"></button>
+          <button class="btn-ghost btn-logout" id="logout-btn" type="button" aria-label="Выйти" title="Выйти"></button>
         </div>
       </div>
     </header>
@@ -64,6 +64,7 @@
             <div class="composer-row">
               <button class="composer-attach" id="attach-btn" type="button" aria-label="Прикрепить файл" title="Прикрепить файл"></button>
               <textarea id="input" rows="1" placeholder="Напишите задачу обычными словами…" aria-label="Сообщение для Noos AI"></textarea>
+              <button class="composer-hint" id="hint-btn" type="button" aria-label="Вставить подсказку" hidden><span class="hint-key" aria-hidden="true">Tab</span><span class="hint-touch">Вставить</span></button>
               <button class="composer-mic" id="mic-btn" type="button" aria-label="Надиктовать" title="Надиктовать" aria-pressed="false" hidden></button>
               <div class="model-picker">
                 <button class="model-btn" id="model-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="Какая модель отвечает"></button>
@@ -83,7 +84,7 @@
           aria-label="Ширина панели" title="Потяните, чтобы изменить ширину. Двойной щелчок — обычная ширина"></div>
         <div class="panel-head">
           <div class="segmented" role="tablist">
-            <button class="segmented-btn" role="tab" id="tab-screen" type="button" aria-selected="true">Экран Noos AI</button>
+            <button class="segmented-btn" role="tab" id="tab-screen" type="button" aria-selected="true"><span>Экран<span class="tab-long"> Noos AI</span></span></button>
             <button class="segmented-btn" role="tab" id="tab-files" type="button" aria-selected="false">Файлы</button>
           </div>
           <div class="panel-actions">
@@ -122,7 +123,7 @@
   </div>
 
   <div class="modal-overlay" id="services-modal" hidden>
-    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="services-title">
+    <div class="modal modal-wide" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="services-title">
       <div class="modal-header">
         <h2 id="services-title">Сервисы</h2>
         <button class="close-btn" id="services-close" type="button" aria-label="Закрыть"></button>
@@ -133,12 +134,24 @@
   </div>
 
   <div class="modal-overlay" id="share-modal" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="share-title">
+    <div class="modal" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="share-title">
       <div class="modal-header">
         <h2 id="share-title">Поделиться разговором</h2>
         <button class="close-btn" id="share-close" type="button" aria-label="Закрыть"></button>
       </div>
       <div id="share-body"></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay viewer-overlay" id="viewer-modal" hidden>
+    <div class="modal viewer" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="viewer-title">
+      <div class="modal-header">
+        <h2 id="viewer-title"></h2>
+        <a class="btn-small" id="viewer-download"></a>
+        <button class="btn-icon file-delete" id="viewer-delete" type="button" title="Удалить файл" aria-label="Удалить файл"></button>
+        <button class="close-btn" id="viewer-close" type="button" aria-label="Закрыть"></button>
+      </div>
+      <div class="viewer-body" id="viewer-body" tabindex="0"></div>
     </div>
   </div>
 

@@ -49,6 +49,8 @@ function build({ mcp, names = {}, sites = [], mail = null }) {
   }
   if (on('scheduled_agents')) yes.push('`scheduled_agents` — the owner\'s agents that run on a schedule: list, create, update, pause, resume, delete.');
 
+  if (on('images') && config.images.key) yes.push('`images` — draw a picture, change a photo, make a short GIF animation (no real video).');
+
   for (const s of mcp) {
     const known = CATALOG_BY_ID.get(s.name);
     if (known?.google && s.status?.status === 'needs_auth') no.push(`${known.name} — added, but the user has not signed in yet: «Сервисы» → «Войти».`);

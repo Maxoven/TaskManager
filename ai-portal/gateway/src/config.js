@@ -42,6 +42,12 @@ module.exports = {
     usageLog: process.env.USAGE_LOG || require('path').join(__dirname, '..', 'data', 'usage.jsonl')
   },
 
+  // Картинки (imagesMcp.js): рисует OpenAI. Нет ключа — помощник инструментов рисования не видит
+  images: {
+    base: process.env.OPENAI_BASE || 'https://api.openai.com/v1', key: process.env.OPENAI_API_KEY || '',
+    perUserDay: num(process.env.IMAGES_PER_DAY, 50) // картинок на человека за сутки: каждая стоит денег
+  },
+
   // Выход сред в интернет: зарубежные сайты — через туннель ssh на свой сервер за границей (EGRESS_SSH=user@host).
   // Не задан — все сайты открываются напрямую с этого сервера.
   egress: {
@@ -50,8 +56,9 @@ module.exports = {
     socksPort: num(process.env.EGRESS_SOCKS_PORT, 1081),
     // Всегда через туннель и по имени (внутри России у них свои, замедленные адреса) / всегда напрямую
     // Google тоже: вход и MCP-серверы Gmail, Календаря и Диска (из России адреса Google частью замедлены или закрыты)
+    // OpenAI: из России не отвечает, туда ходит сам шлюз (imagesMcp.js)
     forceTunnel: (process.env.EGRESS_FORCE_TUNNEL || 'youtube.com,youtu.be,googlevideo.com,ytimg.com,ggpht.com,youtube-nocookie.com,' +
-      'google.com,googleapis.com,gstatic.com,googleusercontent.com,gmail.com').split(',').map(s => s.trim()).filter(Boolean),
+      'google.com,googleapis.com,gstatic.com,googleusercontent.com,gmail.com,openai.com').split(',').map(s => s.trim()).filter(Boolean),
     forceDirect: (process.env.EGRESS_FORCE_DIRECT || '').split(',').map(s => s.trim()).filter(Boolean)
   },
 

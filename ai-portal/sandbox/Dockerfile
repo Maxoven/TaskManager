@@ -26,6 +26,10 @@ COPY opencode /usr/local/bin/opencode
 COPY opencode-config/ /etc/opencode/
 COPY entrypoint.sh /usr/local/bin/aiportal-entrypoint
 COPY openbox-rc.xml /etc/xdg/openbox/rc.xml
+# Браузер в среде один: настоящий chromium запускает только entrypoint, остальным отвечает chromium-guard.sh
+COPY chromium-guard.sh /tmp/chromium-guard.sh
+RUN mkdir -p /usr/local/lib/aiportal && mv /usr/bin/chromium /usr/local/lib/aiportal/chromium \
+    && install -m 755 /tmp/chromium-guard.sh /usr/bin/chromium && rm /tmp/chromium-guard.sh
 RUN chmod 755 /usr/local/bin/opencode /usr/local/bin/aiportal-entrypoint \
     && groupadd -g 2000 user && useradd -u 2000 -g 2000 -d /home/user -s /bin/bash user \
     && ln -sf /usr/share/novnc/vnc.html /usr/share/novnc/index.html

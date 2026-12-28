@@ -1,6 +1,7 @@
 // Экран «Noos AI»: простой чат поверх OpenCode. Ни моделей, ни терминала, ни настроек — человек пишет задачу
 // обычными словами, видит ответ, шаги работы простым языком, экран облачного браузера и свои файлы.
 import { renderMarkdown } from './md.js';
+import { createViewer, readFile } from './viewer.js';
 import { schedulePhrase, nextRunPhrase, plural, msk, notMoscow, STATE_TEXT, PILL_TEXT, NEW_INTRO, editIntro, agentMark, stripAgentMark } from './agent-text.js';
 
 const $ = (id) => document.getElementById(id);
@@ -89,6 +90,7 @@ const state = {
   limitedModels: new Map(), // ключ модели → когда снимется лимит запросов тарифа (мс, 0 — неизвестно)
   emptyModels: new Set(),   // ключи моделей, у которых закончился оплаченный запас
   attachments: [],
+  hint: null,               // подсказка следующего сообщения: { id: разговор, text }
   expanded: new Set(),
   // max — развёрнута на всю ширину; width — ширина, выбранная человеком (0 — обычная); unread — помощник закончил, пока переписку не было видно
   panel: { open: false, tab: 'screen', autoOpened: false, max: false, width: 0, unread: false },
@@ -243,6 +245,9 @@ const AGENT_STEPS = {
   resume: 'Возобновляю агента', delete: 'Удаляю агента', report: 'Пишу отчёт'
 };
 
+// Картинки (MCP images): нарисовать, изменить, анимация
+const IMAGE_STEPS = { create: 'Рисую картинку', edit: 'Меняю картинку', animate: 'Рисую анимацию' };
+
 function serviceCallLabel(call) {
   const tool = String(call?.tool || '');
   const input = call?.input || {};
@@ -262,6 +267,7 @@ function serviceCallLabel(call) {
   if (tool.startsWith('taskmanager.')) return 'Работаю с Task Manager';
   if (tool.startsWith('sites.')) return siteLabel(tool, input.site);
   if (tool.startsWith('scheduled_agents.')) return AGENT_STEPS[tool.slice('scheduled_agents.'.length)] || 'Работаю с агентами';
+  if (tool.startsWith('images.')) return IMAGE_STEPS[tool.slice('images.'.length)] || 'Работаю с картинкой';
   return 'Пользуюсь подключённым сервисом';
 }
 
@@ -294,6 +300,7 @@ function stepLabel(name, input = {}, metadata = {}) {
       if (/\bsites\.rollback\b/.test(code)) return 'Возвращаю прежнюю версию сайта';
       if (/\bsites\./.test(code)) return 'Работаю с сайтом';
       if (/scheduled_agents\./.test(code)) return 'Работаю с агентами';
+      if (/\bimages\.(create|edit|animate)\b/.test(code)) return IMAGE_STEPS[/\bimages\.(create|edit|animate)\b/.exec(code)[1]];
       return 'Пользуюсь подключённым сервисом';
     }
     case 'shell': return shellLabel(input.command, input.workdir);
@@ -342,31 +349,32 @@ function renderSessions() {
   // Чужие разговоры, которыми поделились, — отдельным списком сверху
   const inbox = state.shares.inbox;
   $('shared-label').hidden = $('shared-list').hidden = !inbox.length;
-  $('shared-list').replaceChildren(...inbox.map(s => el('li', { className: `chat-item${s.id === state.shared?.id ? ' active' : ''}${s.unread ? ' unread' : ''}` },
-    el('button', { className: 'chat-item-open chat-item-from-other', type: 'button', title: `${s.title} — ${s.ownerName}`, on: { click: () => openShared(s.id) } },
+  keepFocus($('shared-list'), () => $('shared-list').replaceChildren(...inbox.map(s => el('li', { className: `chat-item${s.id === state.shared?.id ? ' active' : ''}${s.unread ? ' unread' : ''}` },
+    el('button', { className: 'chat-item-open chat-item-from-other', type: 'button', title: `${s.title} — ${s.ownerName}`, attrs: { 'data-k': `open:${s.id}` }, on: { click: () => openShared(s.id) } },
       el('span', { className: 'chat-item-title', textContent: s.title }),
-      el('span', { className: 'chat-item-from', textContent: s.canWrite ? `${s.ownerName} · можно писать` : s.ownerName })),
-    s.unread ? el('span', { className: 'unread-dot', title: 'Новое', attrs: { role: 'img', 'aria-label': 'Новое' } }) : null)));
+      el('span', { className: 'chat-item-from' }, el('span', { textContent: s.ownerName }), s.canWrite ? el('span', { className: 'chat-item-can', textContent: ' · можно писать' }) : null)),
+    s.unread ? el('span', { className: 'unread-dot', title: 'Новое', attrs: { role: 'img', 'aria-label': 'Новое' } }) : null))));
 
   const list = $('chat-list');
   if (!state.sessions.length) {
     list.replaceChildren(el('li', { className: 'chat-list-empty', textContent: 'Здесь появятся ваши разговоры' }));
     return;
   }
-  list.replaceChildren(...state.sessions.map(s => {
+  keepFocus(list, () => list.replaceChildren(...state.sessions.map(s => {
     const title = titleOf(s);
     const shared = !!shareOf(s.id);
     return el('li', { className: `chat-item${s.id === state.currentId ? ' active' : ''}${shared ? ' shared' : ''}` },
-      el('button', { className: 'chat-item-open', type: 'button', title, on: { click: () => openSession(s.id) } }, el('span', { textContent: title })),
+      el('button', { className: 'chat-item-open', type: 'button', title, attrs: { 'data-k': `open:${s.id}` }, on: { click: () => openSession(s.id) } },
+        shared ? el('span', { className: 'chat-item-shared', html: icon('share', 13) }) : null, el('span', { className: 'chat-item-title', textContent: title })),
       el('button', {
         className: 'btn-icon chat-item-share', type: 'button', html: icon('share', 15), title: shared ? 'Вы делитесь этим разговором' : 'Поделиться',
-        attrs: { 'aria-label': shared ? `Вы делитесь разговором «${title}». Изменить` : `Поделиться разговором «${title}»` }, on: { click: () => openShare(s) }
+        attrs: { 'data-k': `share:${s.id}`, 'aria-label': shared ? `Вы делитесь разговором «${title}». Изменить` : `Поделиться разговором «${title}»` }, on: { click: () => openShare(s) }
       }),
       el('button', {
-        className: 'btn-icon chat-item-delete', type: 'button', html: icon('trash', 15),
-        attrs: { 'aria-label': `Удалить разговор «${title}»` }, on: { click: () => deleteSession(s) }
+        className: 'btn-icon chat-item-delete', type: 'button', html: icon('trash', 15), title: 'Удалить',
+        attrs: { 'data-k': `delete:${s.id}`, 'aria-label': `Удалить разговор «${title}»` }, on: { click: () => deleteSession(s) }
       }));
-  }));
+  })));
 }
 
 async function deleteSession(s) {
@@ -387,6 +395,7 @@ function resetTurn() {
   state.messages = []; state.pendingUser = null; state.asks = []; state.status = '';
   state.live = { msgId: null, texts: new Map() };
   state.toolNames.clear(); state.expanded.clear(); state.panel.autoOpened = false;
+  state.hint = null; hintSeq++; showHint();
 }
 
 function newChat() {
@@ -426,7 +435,7 @@ async function openSession(id) {
     state.asks = Array.isArray(asks) ? asks : [];
     maybeShowScreen();
     // Разговор мог дописаться, пока страница была закрыта, — освежаем копию у получателей
-    if (!state.busy) refreshShare(id);
+    if (!state.busy) { refreshShare(id); askHint(); }
   } catch { toast('Не получилось открыть разговор.'); }
   render(true);
 }
@@ -454,6 +463,10 @@ async function loadMessages(opening = false) {
     for (const [k, v] of state.live.texts) if (v.ended) state.live.texts.delete(k);
   }
   if (state.pendingUser && state.messages.filter(m => m.type === 'user').length > state.pendingUser.count) state.pendingUser = null;
+  // Разговор продолжили с другого устройства, пока эта вкладка спала, — подсказка была к прежнему ответу, спрашиваем новую
+  if (state.hint && state.hint.id === id && state.hint.after !== list.findLast(m => m.type === 'user' || m.type === 'assistant')?.id) {
+    state.hint = null; micState(); askHint();
+  }
   maybeShowScreen();
 }
 
@@ -490,6 +503,42 @@ function scheduleRefetch(delay = 250) {
   clearTimeout(refetchTimer);
   refetchTimer = setTimeout(async () => { try { await loadMessages(); render(); } catch { /* следующий раз */ } }, delay);
 }
+
+// Сверить с сервером, работает ли ещё помощник. О конце ответа страница узнаёт из потока событий, а он рвётся (сеть, VPN,
+// сон ноутбука): без сверки пропущенное «закончил» оставляло под готовым ответом вечное «Выполняю команду…».
+// Возвращает true, если конец ответа мы пропустили и закрыли его сейчас.
+let turnSeq = 0;    // растёт с каждой переменой «работает / свободен»: пришедшее за время запроса событие свежее ответа
+let quietChecks = 0; // сколько сверок подряд помощник не работает, а отметки о конце ответа в разговоре нет
+async function syncTurn() {
+  const id = state.currentId;
+  if (!id || (state.shared && !guest())) return false;
+  const seq = turnSeq;
+  const [, active, asks] = await Promise.all([
+    loadMessages(),
+    oc('/session/active').catch(() => null),
+    oc(`/session/${id}/permission`).catch(() => null)
+  ]);
+  if (state.currentId !== id || !active || seq !== turnSeq) { render(); return false; }
+  if (Array.isArray(asks)) state.asks = asks;
+  // Сообщение дошло целиком — недослушанная «живая» копия его текста не нужна
+  if (state.messages.some(m => m.id === state.live.msgId && m.time?.completed)) state.live = { msgId: null, texts: new Map() };
+  let ended = false;
+  if (active[id]) {
+    quietChecks = 0;
+    if (!state.busy) setBusy(true, 'Noos AI думает…');
+  } else if (state.busy && !state.pendingUser) { // pendingUser: сообщение ещё отправляется, работа впереди
+    const last = state.messages.at(-1);
+    // Среду могли выключить посреди ответа, и отметки о конце не будет никогда — верим второй сверке подряд
+    if (last?.type === 'idle' || ++quietChecks >= 2) {
+      ended = true;
+      refreshShare(id);
+      turnEnded(last?.type === 'idle' && last.outcome === 'succeeded');
+    }
+  }
+  render();
+  return ended;
+}
+const syncTurnSoon = (delay = 0) => setTimeout(() => syncTurn().catch(() => { /* следующий раз */ }), delay);
 
 function splitAttachments(text) {
   const i = String(text || '').indexOf(ATTACH_HEAD);
@@ -534,10 +583,10 @@ function userNodes(fullText, mine = false) {
   const { text, files } = splitAttachments(body);
   const node = el('div', { className: `message message-user${other && !mine ? ' message-other' : ''}` }, text);
   if (files.length) {
-    // В копии чужого разговора приложенный файл можно скачать — если он попал в копию
-    node.append(el('div', { className: 'file-chips' }, ...files.map(f => (copyFile(f)
-      ? el('a', { className: 'file-chip file-chip-link', href: copyHref(f), download: base(f), title: 'Скачать', html: icon('download', 14) }, el('span', { textContent: base(f) }))
-      : el('span', { className: 'file-chip', html: icon('file', 14) }, el('span', { textContent: base(f) }))))));
+    // В копии чужого разговора приложенный файл можно посмотреть, если он попал в копию
+    node.append(el('div', { className: 'file-chips' }, ...files.map(f => (!reading() || copyFile(f)
+      ? el('button', { className: 'file-chip file-chip-link', type: 'button', title: `Посмотреть «${base(f)}»`, html: icon('file', 14), on: { click: () => openFile(f) } }, el('span', { textContent: base(f) }))
+      : el('span', { className: 'file-chip', title: base(f), html: icon('file', 14) }, el('span', { textContent: base(f) }))))));
   }
   return other && !mine ? [el('div', { className: 'message-author', textContent: other }), node] : [node];
 }
@@ -605,7 +654,11 @@ function buildFeed() {
     } else if (m.type === 'idle') {
       flush();
       if (m.outcome === 'interrupted') nodes.push(el('div', { className: 'message-note', textContent: 'Остановлено' }));
-      else if (m.outcome === 'failed') nodes.push(failures[failures.push(el('div', { className: 'message-error', textContent: 'Не получилось довести до конца. Напишите «продолжай» или попробуйте ещё раз.' })) - 1]);
+      else if (m.outcome === 'failed') {
+        // Об этой же неудаче только что сказал сам ответ — оставляем одно сообщение, а не два подряд
+        if (failures.length && nodes.at(-1) === failures.at(-1)) { nodes.pop(); failures.pop(); }
+        nodes.push(failures[failures.push(el('div', { className: 'message-error', textContent: 'Не получилось довести до конца. Напишите «продолжай» или попробуйте ещё раз.' })) - 1]);
+      }
     }
   }
   flush();
@@ -680,12 +733,15 @@ const agentIntro = () => el('div', { className: 'message message-assistant agent
 
 function render(forceBottom = false) {
   const feed = $('feed');
-  const nearBottom = forceBottom || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
+  const wasWelcome = !!feed.querySelector('.welcome');
+  const nearBottom = forceBottom || wasWelcome || feedAtBottom();
   const empty = !state.currentId && !state.shared && !state.messages.length && !state.pendingUser;
   const intro = setupHere() ? agentIntro() : null; // разговор для настройки агента: вместо приветствия — вступление
   $('feed-inner').replaceChildren(...(intro ? [intro, ...(empty ? [] : buildFeed())] : empty ? [welcome()] : buildFeed()));
   showImages();
-  if (nearBottom) feed.scrollTop = feed.scrollHeight;
+  feedStuck = nearBottom && !empty;
+  if (feedStuck) feed.scrollTop = feed.scrollHeight;
+  else if (empty && !wasWelcome) feed.scrollTop = 0; // приветствие на маленьком экране читают с начала
   $('stop-btn').hidden = !state.busy;
   $('send-btn').hidden = state.busy;
   renderShareBar();
@@ -694,6 +750,9 @@ function render(forceBottom = false) {
 
 function setBusy(on, status) {
   state.busy = on;
+  turnSeq++; quietChecks = 0;
+  if (on) { state.hint = null; hintSeq++; } // разговор пошёл дальше — прежняя подсказка не к месту
+  showHint();
   if (status !== undefined) state.status = status;
   if (!on) { state.status = ''; state.panel.autoOpened = false; }
 }
@@ -763,11 +822,17 @@ function resumeAt(ms) {
   return `около ${stamp(ms)}`;
 }
 
+// На низком экране меню не помещалось и уходило под шапку вместе с первыми моделями: ограничиваем высоту, внутри оно прокручивается
+function fitModelMenu() {
+  const menu = $('model-menu');
+  if (!menu.hidden) menu.style.maxHeight = `${Math.round(menu.getBoundingClientRect().bottom - document.querySelector('.app-header').getBoundingClientRect().bottom - 8)}px`;
+}
 function toggleModelMenu(open) {
   const menu = $('model-menu');
   const show = open ?? menu.hidden;
   if (show) loadModelState();
   menu.hidden = !show;
+  fitModelMenu();
   $('model-btn').setAttribute('aria-expanded', String(show));
 }
 
@@ -797,13 +862,46 @@ let hearing = Promise.resolve(); // очередь распознавания: �
 let hearingCount = 0;
 let sendWhenHeard = false;       // человек нажал «Отправить» во время записи — отправляем, как только текст распознан
 
+// ─── Подсказка следующего сообщения ─────────────────────────────────────────
+// После ответа та же модель предлагает, что человек, скорее всего, напишет дальше (шлюз, suggest.js). Подсказка стоит серым
+// в пустом поле; Tab, стрелка вправо или кнопка вставляют её в поле. Сама она никогда не отправляется.
+const hintText = () => (state.hint && state.hint.id === state.currentId && !state.busy && !dictation && !hearingCount && !state.asks.length ? state.hint.text : '');
+let hintSeq = 0; // ответ на прежний вопрос мог задержаться: разговор уже пошёл дальше или спросили заново
+async function askHint() {
+  const id = state.currentId;
+  if (!id || state.busy || state.hint?.id === id || (state.shared && !guest()) || modelByKey(state.model).key === 'giga') return;
+  const seq = ++hintSeq;
+  try {
+    const { text, after } = await api(guest() ? `${sharedBase()}/suggest` : `/api/suggest/${encodeURIComponent(id)}`, { method: 'POST' }, true);
+    if (!after || seq !== hintSeq || state.currentId !== id || state.busy) return;
+    state.hint = { id, text, after }; // text бывает пустым: к этому ответу подсказать нечего
+    showHint();
+  } catch { /* без подсказки можно обойтись */ }
+}
+function showHint() {
+  micState();
+  if (!$('input').value) autosize();
+}
+function takeHint() {
+  const input = $('input');
+  if (input.value || !hintText()) return; // в поле уже есть текст (например, надиктованный) — не затираем
+  input.value = hintText();
+  showHint(); autosize();
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
 function micState() {
   const btn = $('mic-btn');
   btn.setAttribute('aria-pressed', String(!!dictation));
   btn.setAttribute('aria-busy', String(!dictation && hearingCount > 0));
   btn.title = dictation ? 'Остановить запись' : 'Надиктовать';
-  $('input').placeholder = dictation ? 'Говорите…' : hearingCount ? (sendWhenHeard ? 'Распознаю и отправлю…' : 'Распознаю…')
-    : 'Напишите задачу обычными словами…';
+  const hint = $('input').value ? '' : hintText();
+  $('composer').classList.toggle('has-hint', !!hint);
+  $('hint-btn').hidden = !hint;
+  if (hint) $('hint-btn').title = `Вставить подсказку: «${hint}»`;
+  $('input').placeholder = hintText() || (dictation ? 'Говорите…' : hearingCount ? (sendWhenHeard ? 'Распознаю и отправлю…' : 'Распознаю…')
+    : $('input').clientWidth && $('input').clientWidth < 300 ? 'Напишите задачу…' : 'Напишите задачу обычными словами…'); // в узком поле длинная подсказка обрывалась посреди буквы
 }
 
 // Всё распознано — отправляем, если человек уже нажал «Отправить»
@@ -920,9 +1018,11 @@ async function startDictation() {
 
 // ─── Отправка ───────────────────────────────────────────────────────────────
 function autosize() {
-  const input = $('input');
+  const input = $('input'), feed = $('feed');
+  const stick = feedStuck, top = feed.scrollTop; // пока поле на миг сжато, браузер сдвигает переписку — возвращаем её на место
   input.style.height = 'auto';
   input.style.height = `${Math.min(input.scrollHeight, 176)}px`;
+  feed.scrollTop = stick ? feed.scrollHeight : top;
 }
 
 // Поле после отправки пустеет. Голосовой ввод системы (диктовка macOS, клавиатуры iPhone и Android) продолжает слушать
@@ -1010,17 +1110,30 @@ async function stop() {
   $('stop-btn').disabled = true;
   try { await oc(`/session/${state.currentId}/interrupt`, { method: 'POST' }); } catch { /* событие придёт или нет — обновимся ниже */ }
   $('stop-btn').disabled = false;
-  scheduleRefetch(500);
+  syncTurnSoon(500);
 }
 
 // ─── События (поток с сервера) ──────────────────────────────────────────────
 let events = null, eventsRetry = 1000;
+let lastEvent = Date.now(); // когда поток последний раз что-то прислал
+
+// Поток может и замолчать, не оборвавшись: браузер этого не замечает. Помощник «работает», а событий нет — сверяемся сами,
+// а если тишина затянулась, подключаемся заново (новое подключение само сверит разговор)
+const SILENT_MS = 15000, DEAD_MS = 45000;
+let checking = false;
+setInterval(async () => {
+  const silent = Date.now() - lastEvent;
+  if (!state.busy || state.asleep || document.hidden || checking || silent < SILENT_MS) return;
+  checking = true;
+  try { if (await syncTurn() || (state.busy && silent > DEAD_MS)) connectEvents(); } catch { /* следующий раз */ } finally { checking = false; }
+}, 10000);
 
 function connectEvents() {
+  lastEvent = Date.now();
   events?.close();
   events = new EventSource(`${ocBase()}/event`);
   events.onopen = () => { eventsRetry = 1000; };
-  events.onmessage = (e) => { try { handleEvent(JSON.parse(e.data)); } catch { /* незнакомое событие */ } };
+  events.onmessage = (e) => { lastEvent = Date.now(); try { handleEvent(JSON.parse(e.data)); } catch { /* незнакомое событие */ } };
   events.onerror = () => {
     events.close();
     setTimeout(async () => {
@@ -1037,12 +1150,27 @@ function connectEvents() {
 let sessionsTimer;
 const refreshSessionsSoon = () => { clearTimeout(sessionsTimer); sessionsTimer = setTimeout(loadSessions, 400); };
 
+// Помощник закончил ответ в открытом разговоре
+function turnEnded(succeeded) {
+  loadModelState(); // не получилось — возможно, у модели кончился запас; получилось — значит, запас снова есть
+  loadAgents();     // помощник мог создать или изменить агента в этом разговоре
+  setBusy(false);
+  state.live = { msgId: null, texts: new Map() };
+  state.asks = [];
+  // Переписка закрыта развёрнутой панелью — говорим, что там появился ответ
+  if (chatHidden()) { state.panel.unread = true; toast('Noos AI закончил. Ответ — в переписке.'); }
+  state.hint = null;
+  if (succeeded) askHint();
+  refreshSessionsSoon();
+  if (state.panel.open && state.panel.tab === 'files') loadFiles();
+}
+
 function handleEvent(ev) {
   const d = ev.data || {};
   const type = ev.type;
   if (type === 'server.connected') {
     loadSessions();
-    if (state.currentId) scheduleRefetch(0);
+    syncTurnSoon(); // пока связи не было, помощник мог закончить
     return;
   }
   if (type === 'session.created' || type === 'session.renamed' || type === 'session.deleted') refreshSessionsSoon();
@@ -1082,16 +1210,8 @@ function handleEvent(ev) {
     case 'session.step.ended': case 'session.step.failed': case 'session.synthetic':
       scheduleRefetch(); break;
     case 'session.execution.succeeded': case 'session.execution.interrupted': case 'session.execution.failed':
-      loadModelState(); // не получилось — возможно, у модели кончился запас; получилось — значит, запас снова есть
-      loadAgents();     // помощник мог создать или изменить агента в этом разговоре
-      setBusy(false);
-      state.live = { msgId: null, texts: new Map() };
-      state.asks = [];
-      // Переписка закрыта развёрнутой панелью — говорим, что там появился ответ
-      if (chatHidden()) { state.panel.unread = true; toast('Noos AI закончил. Ответ — в переписке.'); }
+      turnEnded(type === 'session.execution.succeeded');
       loadMessages().then(() => render(), () => render());
-      refreshSessionsSoon();
-      if (state.panel.open && state.panel.tab === 'files') loadFiles();
       break;
     case 'permission.asked':
       if (!state.asks.some(a => a.id === d.id)) {
@@ -1185,17 +1305,69 @@ function showImages() {
       .then(showImages);
   }
 }
-// Нажатие на картинку сохраняет её на устройство
+// Нажатие на картинку открывает её целиком; там же кнопка «Скачать»
 document.addEventListener('click', (e) => {
   const img = e.target.closest?.('img.md-image[src]');
-  if (img) el('a', { href: img.src, download: base(img.dataset.file) }).click();
+  if (img) openFile(img.dataset.file);
 });
 
 // Файлы копии чужого разговора: то, что приложили к сообщениям и что названо в разговоре. Лежат на сервере вместе с копией
 const reading = () => !!state.shared && !guest(); // чужой разговор открыт как копия (а не вживую, в рабочем месте автора)
-const copyFile = (file) => (reading() ? (state.shared.files || []).find(f => f.path === file && !f.big) : null);
+const copyFile = (file) => (reading() ? (state.shared.files || []).find(f => f.path.normalize('NFC') === file.normalize('NFC') && !f.big) : null);
 const copyHref = (file) => `/api/shares/${state.shared.id}/file?path=${encodeURIComponent(file)}`;
 const sizeText = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1).replace('.', ',')} МБ` : bytes >= 1024 ? `${Math.round(bytes / 1024)} КБ` : `${bytes || 0} Б`);
+
+// В узкой панели от кнопки остаётся значок (portal.css), поэтому название — и в подсказке
+const downloadLink = (href, name) => el('a', { className: 'btn-small', href, download: name, title: `Скачать «${name}»`,
+  html: `${icon('download', 16)}<span>Скачать</span>`, attrs: { 'aria-label': `Скачать «${name}»` } });
+
+// ─── Просмотр файла (viewer.js) ─────────────────────────────────────────────
+const fileHref = (file) => (reading() ? copyHref(file) : `${ocBase()}/fs/read/${encPath(file)}`);
+async function loadFile(file, signal, retried = false) {
+  const r = await fetch(fileHref(file), { signal });
+  if (r.status === 401) { toLogin(); throw new Error('Нужно войти'); }
+  if (r.status === 409 && !retried) { await onAsleep(); return loadFile(file, signal, true); }
+  if (!r.ok) throw Object.assign(new Error(`Ошибка ${r.status}`), { human: r.status === 404 ? 'Этого файла больше нет: его удалили или переименовали.' : undefined });
+  return readFile(r, signal);
+}
+let viewer = null, viewed = null; // viewed — какой файл сейчас открыт
+function openFile(file) {
+  viewer ||= createViewer({ box: $('viewer-body'), title: $('viewer-title'), download: $('viewer-download'), load: loadFile, href: fileHref });
+  $('viewer-delete').hidden = !!state.shared;
+  $('viewer-delete').onclick = () => removeFile(file);
+  openModal('viewer-modal');
+  viewed = file;
+  $('viewer-body').focus({ preventScroll: true }); // стрелки, пробел и PageDown листают документ
+  viewer.open(file);
+}
+// Удаление: только в своих файлах. В чужом разговоре файлы принадлежат его автору
+const removing = new Set();
+async function removeFile(file, dir = false) {
+  const name = base(file);
+  if (removing.has(file)) return;
+  if (!confirm(dir ? `Удалить папку «${name}» со всем, что в ней лежит? Вернуть её будет нельзя.` : `Удалить файл «${name}»? Вернуть его будет нельзя.`)) return;
+  removing.add(file);
+  try {
+    await api(`/api/files?path=${encodeURIComponent(file)}`, { method: 'DELETE' });
+    toast(dir ? `Папка «${name}» удалена` : `Файл «${name}» удалён`);
+  } catch (e) {
+    toast(e.message);
+    if (e.status !== 404) return;
+  } finally { removing.delete(file); }
+  if (viewed === file || viewed?.startsWith(`${file}/`)) closeViewer(); // за это время могли открыть уже другой файл
+  state.attachments = state.attachments.filter(p => p !== file && !p.startsWith(`${file}/`)); renderAttachments();
+  if (state.panel.open && state.panel.tab === 'files') loadFiles();
+}
+const deleteButton = (file, dir) => (state.shared ? null : el('button', { className: 'btn-icon file-delete', type: 'button', html: icon('trash', 16),
+  title: dir ? 'Удалить папку' : 'Удалить файл', attrs: { 'aria-label': `Удалить ${dir ? 'папку' : 'файл'} «${base(file)}»` }, on: { click: () => removeFile(file, dir) } }));
+
+function closeViewer() {
+  viewer?.clear();
+  viewed = null;
+  closeModal('viewer-modal');
+}
+// Название файла в списке — кнопка, которая его открывает
+const fileName = (file, className, ...content) => el('button', { className: `file-name file-view ${className}`, type: 'button', title: `Посмотреть «${file}»`, on: { click: () => openFile(file) } }, ...content);
 
 function renderCopyFiles() {
   const files = state.shared.files;
@@ -1210,9 +1382,9 @@ function renderCopyFiles() {
       ? [el('span', { className: 'file-name file-name-big', title: f.path },
           el('span', { textContent: base(f.path) }),
           el('span', { className: 'file-sub', textContent: 'Слишком большой для копии — попросите у автора' }))]
-      : [el('span', { className: 'file-name', textContent: base(f.path), title: f.path }),
+      : [fileName(f.path, '', el('span', { textContent: base(f.path) })),
           el('span', { className: 'file-note', textContent: sizeText(f.size) }),
-          el('a', { className: 'btn-small', href: copyHref(f.path), download: base(f.path), html: `${icon('download', 14)}Скачать` })]))));
+          downloadLink(copyHref(f.path), base(f.path))]))));
 }
 
 // Свой разговор, вид «Этот разговор»: рабочая папка у человека одна на все разговоры, поэтому показываем из неё только то,
@@ -1230,10 +1402,10 @@ async function loadTalkFiles(seq) {
     if (!files.length) return empty('В этом разговоре пока нет файлов. Сюда попадает то, что вы приложили к сообщениям, и то, что Noos AI для вас подготовил. Остальное — на вкладке «Все файлы».');
     box.dataset.shown = id;
     box.replaceChildren(...files.sort((a, b) => base(a).localeCompare(base(b), 'ru')).map(file => el('div', { className: 'file-row', html: icon('file', 18) },
-      el('span', { className: 'file-name file-name-big', title: file },
+      fileName(file, 'file-name-big',
         el('span', { textContent: base(file) }),
         ...(file.includes('/') ? [el('span', { className: 'file-sub', textContent: file.slice(0, file.lastIndexOf('/')) })] : [])),
-      el('a', { className: 'btn-small', href: `/api/oc/fs/read/${encPath(file)}`, download: base(file), html: `${icon('download', 14)}Скачать` }))));
+      downloadLink(`/api/oc/fs/read/${encPath(file)}`, base(file)), deleteButton(file))));
   } catch {
     if (seq === filesSeq) empty('Не получилось показать файлы. Попробуйте ещё раз.');
   }
@@ -1269,10 +1441,12 @@ async function loadFiles() {
     }
     box.replaceChildren(...entries.map(e => e.dir
       ? el('div', { className: 'file-row', html: icon('folder', 18) },
-          el('button', { className: 'file-name', type: 'button', textContent: e.name, on: { click: () => { state.filesDir = e.path; loadFiles(); } } }))
+          el('button', { className: 'file-name file-view file-folder', type: 'button', on: { click: () => { state.filesDir = e.path; loadFiles(); } } },
+            el('span', { textContent: e.name }), el('span', { className: 'file-open', textContent: '›', attrs: { 'aria-hidden': 'true' } })),
+          deleteButton(e.path, true))
       : el('div', { className: 'file-row', html: icon('file', 18) },
-          el('span', { className: 'file-name', textContent: e.name, title: e.name }),
-          el('a', { className: 'btn-small', href: `${ocBase()}/fs/read/${encPath(e.path)}`, download: e.name, html: `${icon('download', 14)}Скачать` }))));
+          fileName(e.path, '', el('span', { textContent: e.name })),
+          downloadLink(`${ocBase()}/fs/read/${encPath(e.path)}`, e.name), deleteButton(e.path))));
   } catch {
     if (seq !== filesSeq) return;
     $('file-list').replaceChildren(el('div', { className: 'files-empty', textContent: 'Не получилось показать файлы. Попробуйте ещё раз.' }));
@@ -1403,8 +1577,9 @@ function renderShareBar() {
     bar.replaceChildren(...[
       el('span', { html: icon('share', 16) }),
       el('span', { className: 'share-bar-text' }, 'Автор разговора: ', el('strong', { textContent: state.shared.ownerName || '…' }), note),
-      files ? smallBtn(`Файлы: ${files}`, () => openPanel('files')) : null,
-      smallBtn('Убрать у себя', leaveShared)].filter(Boolean));
+      el('span', { className: 'share-bar-actions' },
+        files ? smallBtn(`Файлы: ${files}`, () => openPanel('files')) : null,
+        smallBtn('Убрать у себя', leaveShared))]);
   } else if (share) {
     const writers = namesOf(share.writers || []);
     bar.replaceChildren(
@@ -1451,6 +1626,7 @@ async function syncLive() {
   state.asks = Array.isArray(asks) ? asks : [];
   maybeShowScreen();
   render();
+  askHint();
 }
 
 // Выйти из рабочего места автора обратно в своё: его события, экран и файлы
@@ -1483,7 +1659,7 @@ function showSharedModel(session) {
 function dropLive() {
   const id = state.shared.id;
   leaveLive();
-  state.currentId = null; state.pendingUser = null; state.asks = [];
+  state.currentId = null; state.pendingUser = null; state.asks = []; state.hint = null;
   setBusy(false);
   openShared(id, true);
 }
@@ -1543,6 +1719,44 @@ async function leaveShared() {
   } catch (e) { toast(e.message); }
 }
 
+// ─── Окна «Сервисы», «Поделиться» и просмотр файла ──────────────────────────────────────────
+// Фокус входит в окно (на само окно, а не в поле: иначе на телефоне сразу выскакивает клавиатура), Tab из него не выходит,
+// после закрытия фокус возвращается на кнопку, которой окно открыли
+let modalOpener = null;
+function openModal(id) {
+  if ($(id).hidden) modalOpener = document.activeElement;
+  $(id).hidden = false;
+  const box = $(id).firstElementChild;
+  box.scrollTop = 0;
+  box.focus({ preventScroll: true });
+}
+// spare — та же кнопка после перерисовки списка, если прежней уже нет на странице
+function closeModal(id, spare) {
+  if ($(id).hidden) return;
+  $(id).hidden = true;
+  const back = modalOpener?.isConnected ? modalOpener : spare;
+  modalOpener = null;
+  // На телефоне список разговоров к этому времени закрыт — тогда на кнопку, которая его открывает
+  (back?.getBoundingClientRect().right > 0 ? back : $('menu-btn')).focus({ preventScroll: true });
+}
+const openedModal = () => ['services-modal', 'share-modal', 'viewer-modal'].map($).find(m => !m.hidden)?.firstElementChild;
+function trapTab(e) {
+  const box = e.key === 'Tab' && openedModal();
+  if (!box) return;
+  const items = [...box.querySelectorAll('button, input, a[href], [tabindex="0"], iframe, video, audio')].filter(n => !n.disabled && n.offsetParent);
+  const first = items[0], last = items[items.length - 1], now = document.activeElement;
+  if (!box.contains(now) || now === (e.shiftKey ? first : last) || (e.shiftKey && now === box)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first)?.focus();
+  }
+}
+// Перерисовка окна убирает нажатую кнопку — фокус остаётся в окне
+function keepInModal(box, draw) {
+  const inside = box.contains(document.activeElement);
+  draw();
+  if (inside && !box.contains(document.activeElement)) box.closest('.modal').focus({ preventScroll: true });
+}
+
 // Окно выбора, кому показать разговор. Сразу видны коллеги с рабочей почтой; остальных находят поиском по имени или адресу.
 const sh = { session: null, picked: new Set(), writers: new Set(), busy: false, error: '', loaded: false, query: '', found: [], searching: false };
 let searchTimer, searchSeq = 0;
@@ -1552,14 +1766,19 @@ async function openShare(session) {
   Object.assign(sh, { session, busy: false, error: '', loaded: state.people.length > 0, query: '', found: [], searching: false });
   sh.picked = new Set(shareOf(session.id)?.recipients || []);
   sh.writers = new Set(shareOf(session.id)?.writers || []);
-  $('share-modal').hidden = false;
+  openModal('share-modal');
   closeSidebar();
   renderShare();
   await loadPeople();
   sh.loaded = true;
   if (sh.session === session) renderPeople();
 }
-const closeShare = () => { $('share-modal').hidden = true; sh.session = null; clearTimeout(searchTimer); };
+function closeShare() {
+  const row = $('chat-list').children[state.sessions.findIndex(s => s.id === sh.session?.id)];
+  closeModal('share-modal', row?.querySelector('.chat-item-share'));
+  sh.session = null;
+  clearTimeout(searchTimer);
+}
 
 async function saveShare(recipients) {
   const session = sh.session;
@@ -1569,8 +1788,8 @@ async function saveShare(recipients) {
     const writers = [...sh.writers].filter(id => recipients.includes(id));
     const { share } = await api(`/api/shares/session/${session.id}`, { method: 'PUT', body: { recipients, writers } });
     state.shares.mine = state.shares.mine.filter(x => x.sessionId !== session.id).concat(share ? [share] : []);
-    closeShare();
     renderSessions(); renderShareBar();
+    closeShare();
     const who = share && namesOf(share.writers || []);
     toast(share ? `Разговор теперь видят: ${namesOf(share.recipients)}${who ? `. Пишут в нём: ${who}` : ''}` : 'Разговор больше никто не видит');
     loadPeople();
@@ -1620,17 +1839,27 @@ function renderPeople() {
       : q ? 'Никого не нашли. Проверьте имя или адрес почты.'
       : 'Коллег в списке пока нет. Найдите человека по имени или адресу почты.' }));
   }
-  box.replaceChildren(el('div', { className: 'people-list' }, ...people.map(p => {
+  // Предупреждение встаёт под строку того, кому первому отметили «может писать»: оно на виду, а строка под рукой не сдвигается.
+  // Уже показанное не переносим — иначе список прыгал бы на каждой галочке
+  const writes = (id) => sh.picked.has(id) && sh.writers.has(id);
+  const hint = el('p', { className: 'field-hint share-write-hint', attrs: { role: 'status' }, textContent:
+    'Тот, у кого отмечено «может писать», продолжает разговор вместе с вами. Noos AI при этом работает от вашего имени — с вашими задачами, почтой и файлами, — а человек видит ваш «Экран Noos AI» и ваши «Файлы». Отмечайте только тех, кому доверяете.' });
+  const placeHint = (id, row) => {
+    if (writes(id) && !hint.isConnected) { row.after(hint); hint.scrollIntoView({ block: 'nearest' }); }
+    else if (!writes(id) && hint.previousElementSibling === row) hint.remove();
+  };
+  const rows = people.map(p => {
     // Вторая галочка появляется у выбранного человека: читать могут все выбранные, писать — только отмеченные
     const write = el('label', { className: 'person-write', hidden: !sh.picked.has(p.id), title: 'Сможет продолжать этот разговор вместе с вами' },
       el('input', { type: 'checkbox', checked: sh.writers.has(p.id), disabled: sh.busy, attrs: { 'aria-label': `${p.name} может писать в разговоре` },
-        on: { change: (e) => { if (e.target.checked) sh.writers.add(p.id); else sh.writers.delete(p.id); } } }),
+        on: { change: (e) => { if (e.target.checked) sh.writers.add(p.id); else sh.writers.delete(p.id); placeHint(p.id, row); } } }),
       el('span', { textContent: 'может писать' }));
-    return el('div', { className: 'person-row' },
+    const row = el('div', { className: 'person-row' },
       el('label', { className: 'person' },
         el('input', { type: 'checkbox', checked: sh.picked.has(p.id), disabled: sh.busy, on: { change: (e) => {
           if (e.target.checked) sh.picked.add(p.id); else sh.picked.delete(p.id);
           write.hidden = !e.target.checked;
+          placeHint(p.id, row);
           $('share-submit').disabled = !canSubmit();
         } } }),
         el('span', { className: 'avatar', textContent: (p.name.trim()[0] || '?').toUpperCase(), attrs: { 'aria-hidden': 'true' } }),
@@ -1638,20 +1867,24 @@ function renderPeople() {
           el('div', { className: 'person-name', textContent: p.name }),
           el('div', { className: 'person-email', textContent: p.email }))),
       write);
-  })));
+    return row;
+  });
+  box.replaceChildren(el('div', { className: 'people-list' }, ...rows));
+  const first = people.findIndex(p => writes(p.id));
+  if (first >= 0) rows[first].after(hint);
 }
 
 function renderShare() {
   const session = sh.session;
   if (!session) return;
   const existing = shareOf(session.id);
-  $('share-body').replaceChildren(...[
+  const title = titleOf(session);
+  // Коротко и до списка — только то, что важно решить сейчас; про «может писать» — в списке, когда это кому-то отметили
+  keepInModal($('share-body'), () => $('share-body').replaceChildren(...[
     el('p', { className: 'modal-description', textContent:
-      `Кому показать разговор «${titleOf(session)}»? Эти люди увидят его у себя в разделе «Поделились со мной» и смогут читать. Всё, что вы напишете в нём дальше, они тоже увидят. Вместе с перепиской они получат файлы этого разговора: то, что вы приложили к сообщениям, и то, что в нём названо, — например, документы, которые подготовил Noos AI. Остальные ваши файлы им не видны.` }),
+      `Кому показать разговор «${title.length > 60 ? `${title.slice(0, 60).trimEnd()}…` : title}»? Эти люди смогут читать его и всё, что вы напишете в нём дальше. Они получат и файлы разговора: те, что вы приложили, и те, что в нём названы. Остальные ваши файлы им не видны.` }),
     existing?.files?.length ? el('p', { className: 'field-hint share-files-hint', textContent:
       `Сейчас с разговором передаются файлы: ${existing.files.map(f => `«${base(f.path)}»`).join(', ')}.` }) : null,
-    el('p', { className: 'field-hint share-write-hint', textContent:
-      'Тот, у кого отмечено «может писать», продолжает разговор вместе с вами. Noos AI при этом работает от вашего имени — с вашими задачами, почтой и файлами, — а человек видит ваш «Экран Noos AI» и ваши «Файлы». Отмечайте только тех, кому доверяете.' }),
     sh.error ? el('div', { className: 'error', textContent: sh.error, attrs: { role: 'alert' } }) : null,
     el('input', { id: 'share-search', className: 'people-search', type: 'search', value: sh.query, disabled: sh.busy, autocomplete: 'off',
       placeholder: 'Найти по имени или почте', attrs: { 'aria-label': 'Найти человека по имени или почте' },
@@ -1667,7 +1900,7 @@ function renderShare() {
         html: sh.busy ? '<span class="spinner" aria-hidden="true"></span> Сохраняем…' : '',
         on: { click: () => saveShare([...sh.picked]) }
       }, sh.busy ? null : (existing ? 'Сохранить' : 'Поделиться')))
-  ].filter(Boolean));
+  ].filter(Boolean)));
   renderPeople();
 }
 
@@ -1814,6 +2047,7 @@ function showAgent(view, id = null) {
     if (state.filesView !== 'all') { state.filesView = 'all'; if (state.panel.open && state.panel.tab === 'files') loadFiles(); }
   }
   state.agentView = view; state.agentId = id;
+  renderBack();
   if (!same) { state.agent = null; state.agentOpen.clear(); agentSig = ''; agentFocus = true; ++agentSeq; }
   renderShareBar(); renderSessions(); renderAgents(); closeSidebar();
   if (same) return;
@@ -1830,7 +2064,7 @@ function leaveAgent() {
   ++agentSeq;
   $('agent-view').hidden = true;
   $('feed').hidden = false;
-  renderShareBar(); renderAgents();
+  renderShareBar(); renderAgents(); renderBack();
 }
 
 // Хеш → страница: при загрузке и на «Назад»/«Вперёд»
@@ -1987,7 +2221,7 @@ function renderAgent() {
   if (agentFocus) { agentFocus = false; $('agent-title')?.focus({ preventScroll: true }); }
 }
 
-// Кнопка действия: значок и подпись; на узком экране остаётся значок, подпись — в aria-label
+// Кнопка действия: значок и подпись; на узкой странице остаётся подпись
 const agentAct = (name, text, onClick, key) => el('button', {
   className: 'btn-small agent-act', type: 'button', html: icon(name, 14), title: text, attrs: { 'aria-label': text, 'data-k': key }, on: { click: onClick }
 }, el('span', { className: 'agent-act-text', textContent: text }));
@@ -1998,7 +2232,8 @@ function agentHead(item) {
   const run = el('button', {
     className: 'btn-small agent-run-now', type: 'button', html: icon('play', 14), disabled: !!cur || wait > 0,
     title: wait ? `Можно запустить снова через ${wait} мин.` : '', attrs: { 'data-k': 'run' }, on: { click: () => runAgent(item) }
-  }, ...(cur ? [el('span', { textContent: cur.state === 'running' ? 'Выполняется…' : 'В очереди…' })]
+  }, ...(cur ? [el('span', { className: 'agent-long', textContent: cur.state === 'running' ? 'Выполняется…' : 'В очереди…' }),
+    el('span', { className: 'agent-short', textContent: cur.state === 'running' ? 'Идёт…' : 'В очереди' })]
     : [el('span', { className: 'agent-long', textContent: 'Запустить сейчас' }), el('span', { className: 'agent-short', textContent: 'Запустить' })]));
   return el('header', { className: 'agent-head' },
     el('div', { className: 'agent-head-text' },
@@ -2224,7 +2459,8 @@ async function discussRun(item, run, btn) {
 function initAgents() {
   $('agent-label').addEventListener('click', openAgentList);
   window.addEventListener('hashchange', () => { if (agentRouted) route(); });
-  window.addEventListener('resize', () => { if (state.agentView === 'item') fitBrief(); });
+  // Ширину страницы меняет не только окно, но и правая панель
+  new ResizeObserver(() => { if (state.agentView === 'item') fitBrief(); }).observe($('agent-view'));
 }
 
 // ─── Сервисы ────────────────────────────────────────────────────────────────
@@ -2241,11 +2477,11 @@ async function loadServices() {
 
 function openServices() {
   sv.form = null; sv.error = '';
-  $('services-modal').hidden = false;
+  openModal('services-modal');
   renderServices();
   loadServices();
 }
-const closeServices = () => { $('services-modal').hidden = true; };
+const closeServices = () => closeModal('services-modal');
 
 const badge = (text, kind) => el('span', { className: `badge badge-${kind}`, html: kind === 'ok' ? icon('check', 12) : '' }, text);
 const smallBtn = (text, onClick, extra = '') => el('button', { className: `btn-small ${extra}`, type: 'button', textContent: text, on: { click: onClick } });
@@ -2265,6 +2501,15 @@ function field(id, label, props = {}, hint) {
     el('label', { htmlFor: id, textContent: label }),
     el('input', { id, ...props }),
     hint ? el('p', { className: 'field-hint', textContent: hint }) : null);
+}
+
+// Форма открывается ниже нажатой кнопки: на телефоне без прокрутки было видно только её начало
+function showServiceForm(kind, first) {
+  sv.form = kind; sv.error = '';
+  renderServices();
+  document.querySelector('.service-form')?.scrollIntoView({ block: 'center' });
+  $(first)?.closest('.form-group')?.scrollIntoView({ block: 'nearest' }); // на низком экране первое поле пряталось под заголовок окна
+  $(first)?.focus({ preventScroll: true });
 }
 
 function serviceForm(fields, submitLabel, onSubmit) {
@@ -2314,7 +2559,7 @@ function renderServices() {
     own.append(mail.state === 'ok'
       ? tile({ name: 'Рабочая почта', about: mail.email, mark: 'service-mark m0' }, badge('Подключено', 'ok'), smallBtn('Отключить', disconnectMail, 'btn-small-danger'))
       : tile({ name: 'Рабочая почта', about: mail.email, mark: 'service-mark m0' },
-          sv.form === 'mail' ? null : smallBtn('Подключить', () => { sv.form = 'mail'; sv.error = ''; renderServices(); $('mail-password')?.focus(); })));
+          sv.form === 'mail' ? null : smallBtn('Подключить', () => showServiceForm('mail', 'mail-password'))));
     if (sv.form === 'mail' && mail.state !== 'ok') {
       own.append(serviceForm(
         [field('mail-password', `Пароль от почты ${mail.email}`, { type: 'password', autocomplete: 'off', required: true },
@@ -2353,9 +2598,16 @@ function renderServices() {
   } else {
     nodes.push(el('div', { className: 'services-add' },
       el('button', { className: 'btn-secondary', type: 'button', html: `${icon('plus', 16)}Добавить другой сервис`,
-        on: { click: () => { sv.form = 'custom'; sv.error = ''; renderServices(); $('custom-name')?.focus(); } } })));
+        on: { click: () => showServiceForm('custom', 'custom-name') } })));
   }
-  body.replaceChildren(...nodes);
+  // Список обновляется и сам (ответ сервера) — уже набранное в форме не теряем
+  const typed = [...body.querySelectorAll('input')].map(i => [i.id, i.value]);
+  const active = body.contains(document.activeElement) ? document.activeElement.id : '';
+  keepInModal(body, () => {
+    body.replaceChildren(...nodes);
+    for (const [id, value] of typed) if ($(id)) $(id).value = value;
+    if (active) $(active)?.focus({ preventScroll: true });
+  });
 }
 
 function afterConnect(s, r) {
@@ -2437,7 +2689,7 @@ function syncPanel() {
   if (open && tab === 'files') loadFiles();
 }
 // Панель меняет ширину переписки — возвращаем её к последнему сообщению
-const stickBottom = () => requestAnimationFrame(() => { if (state.agentView) return; const f = $('feed'); f.scrollTop = f.scrollHeight; });
+const stickBottom = () => requestAnimationFrame(() => { const f = $('feed'); if (!state.agentView && !f.querySelector('.welcome')) f.scrollTop = f.scrollHeight; }); // приветствие читают с начала
 function openPanel(tab) { state.panel.open = true; state.panel.tab = tab; syncPanel(); stickBottom(); }
 // Закрытая панель в следующий раз открывается обычной: открывшись сама, развёрнутая закрыла бы переписку
 function closePanel() { Object.assign(state.panel, { open: false, max: false, unread: false }); syncPanel(); stickBottom(); }
@@ -2446,10 +2698,12 @@ function togglePanel(tab) { if (state.panel.open && state.panel.tab === tab) clo
 // ─── Ширина панели ──────────────────────────────────────────────────────────
 // Облачному браузеру тесно в половине окна: панель можно растянуть за левый край или развернуть на всю ширину.
 // Выбранную ширину помним в этом браузере; «на всю ширину» не запоминаем.
-// CHAT_MIN: в более узкой переписке поле ввода сжимается так, что текст в нём рвётся посреди слова
+// CHAT_MIN: в более узкой переписке неудобно читать ответы
 const PANEL_MIN = 360, CHAT_MIN = 420, PANEL_SNAP = 64, PANEL_KEY = 'aip_panel_w';
 const panelOverlay = () => matchMedia('(max-width: 1100px)').matches; // в узком окне панель лежит поверх переписки
-const chatHidden = () => state.panel.open && state.panel.max;
+const panelFull = () => matchMedia('(max-width: 800px)').matches;      // на телефоне — во весь экран
+const chatHidden = () => state.panel.open && (state.panel.max || panelOverlay());
+let feedStuck = false; // переписка прижата к последнему сообщению (см. initFeed)
 const feedAtBottom = () => { const f = $('feed'); return f.scrollHeight - f.scrollTop - f.clientHeight < 120; };
 
 function savedPanelWidth() {
@@ -2461,12 +2715,11 @@ function savePanelWidth() {
   } catch { /* приватный режим */ }
 }
 
-// Сколько панель может занять: в широком окне переписке остаётся не меньше CHAT_MIN, в узком панель и так лежит поверх неё.
-// Обычная ширина (min(46%, 760px) в portal.css) доступна всегда: иначе в окне 1100–1270 панель сужалась бы рывком, едва тронешь ручку
+// Сколько панель может занять: в широком окне переписке остаётся не меньше CHAT_MIN, в узком панель и так лежит поверх неё и доходит до списка разговоров, не обрезая его.
 function panelRoom() {
   const total = document.querySelector('.layout').clientWidth;
-  const beside = Math.max(total - $('sidebar').offsetWidth - CHAT_MIN, Math.min(total * 0.46, 760));
-  return { total, most: Math.max(PANEL_MIN, Math.floor(panelOverlay() ? total - 96 : beside)) };
+  const side = $('sidebar').offsetWidth;
+  return { total, most: Math.max(PANEL_MIN, Math.floor(total - side - (panelOverlay() ? 0 : CHAT_MIN))) };
 }
 
 // Старые версии noVNC следят только за размером окна, а не панели — просим подогнать картинку под новую ширину
@@ -2476,13 +2729,15 @@ function refitScreen() {
   refitFrame = requestAnimationFrame(() => { if (rfb) rfb.scaleViewport = true; });
 }
 
-// Развёрнутая панель закрывает переписку — кнопка возврата говорит, если там ждут ответа или помощник закончил
+// Панель закрывает переписку — кнопка возврата говорит, если там ждут ответа или помощник закончил. Короткая подпись — для узкой панели
 function renderBack() {
-  const news = state.asks.length ? 'ask' : state.panel.unread ? 'done' : '';
+  const agents = state.agentView ? (state.agentId ? 'К агенту' : 'К агентам') : ''; // под панелью не переписка, а страница агентов
+  const news = agents ? '' : state.asks.length ? 'ask' : state.panel.unread ? 'done' : '';
   const btn = $('panel-back');
-  if (btn.dataset.news === news) return;
-  btn.dataset.news = news;
-  btn.innerHTML = `${icon('back', 14)}${news === 'ask' ? 'Noos AI ждёт ответа' : news === 'done' ? 'Noos AI ответил' : 'К переписке'}`;
+  if (btn.dataset.news === news && btn.dataset.agents === agents) return;
+  btn.dataset.news = news; btn.dataset.agents = agents;
+  const [long, short] = news === 'ask' ? ['Noos AI ждёт ответа', 'Ждёт ответа'] : news === 'done' ? ['Noos AI ответил', 'Ответ готов'] : [agents || 'К переписке', agents || 'К переписке'];
+  btn.innerHTML = `${icon('back', 14)}<span class="back-long">${long}</span><span class="back-short">${short}</span>`;
 }
 
 // Показать панель так, как записано в state.panel. Выбранная ширина не меняется — в тесном окне её только поджимаем
@@ -2493,8 +2748,9 @@ function layoutPanel() {
   panel.classList.toggle('max', max);
   if (width) panel.style.setProperty('--panel-w', `${Math.min(Math.max(width, PANEL_MIN), most)}px`);
   else panel.style.removeProperty('--panel-w');
-  // Под развёрнутой панелью переписку не видно — с клавиатуры в неё тоже не попадают
-  document.querySelector('.chat').inert = $('sidebar').inert = open && max;
+  // Под развёрнутой панелью переписку не видно — с клавиатуры в неё тоже не попадают. На телефоне список разговоров выезжает поверх панели, он нужен
+  document.querySelector('.chat').inert = open && (max || panelFull());
+  $('sidebar').inert = open && max && !panelFull();
   const btn = $('panel-expand');
   const title = max ? 'Вернуть как было' : 'Развернуть на всю ширину';
   if (btn.title !== title) {
@@ -2512,13 +2768,14 @@ function layoutPanel() {
   }
   renderBack();
   refitScreen();
+  liftToast();
 }
 
 // Сменить ширину или развернуть. Переписка, прижатая к низу, остаётся у последнего сообщения
 function sizePanel({ width = state.panel.width, max = state.panel.max } = {}) {
   const stick = feedAtBottom();
   Object.assign(state.panel, { width, max });
-  if (!max) state.panel.unread = false;
+  if (!chatHidden()) state.panel.unread = false;
   layoutPanel();
   if (stick) $('feed').scrollTop = $('feed').scrollHeight;
 }
@@ -2527,7 +2784,7 @@ function sizePanel({ width = state.panel.width, max = state.panel.max } = {}) {
 function backToChat() {
   if (panelOverlay()) closePanel(); else sizePanel({ max: false });
   document.querySelector('.toast')?.remove(); // «ответ в переписке» — человек уже в ней
-  $('input').focus();
+  if (!matchMedia('(pointer: coarse)').matches) $('input').focus(); // на телефоне клавиатура закрыла бы пол-ответа
 }
 
 function initPanelSize() {
@@ -2591,13 +2848,18 @@ function initPanelSize() {
 
   $('panel-expand').addEventListener('click', () => sizePanel({ max: !state.panel.max }));
   $('panel-back').addEventListener('click', backToChat);
-  // Esc сворачивает развёрнутую панель. У окон и меню свой Esc, а из облачного браузера клавиша должна уйти на сайт.
+  // В узком окне панель закрывает переписку: выбрали в списке разговор или агента — показываем его, а не прежнюю панель поверх
+  $('sidebar').addEventListener('click', (e) => {
+    if (chatHidden() && e.target.closest('.chat-item-open, .agent-label, .agent-add:not([aria-disabled]), #new-chat')) closePanel();
+  });
+  // Esc сворачивает развёрнутую панель, а лежащую поверх переписки закрывает. У окон и меню свой Esc, а из облачного браузера клавиша должна уйти на сайт.
   // Слушаем на погружении: к этому моменту окно или меню ещё не успели закрыться своим обработчиком
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || !chatHidden()) return;
-    if (!$('services-modal').hidden || !$('share-modal').hidden || !$('model-menu').hidden) return;
+    if (e.key !== 'Escape' || e.isComposing || !chatHidden()) return;
+    if (openedModal() || !$('model-menu').hidden) return;
+    if (drawer() && $('sidebar').classList.contains('open')) return; // сверху список разговоров — сначала закроется он
     if ($('screen-view').contains(document.activeElement)) return;
-    sizePanel({ max: false });
+    if (state.panel.max) sizePanel({ max: false }); else closePanel();
   }, true);
   window.addEventListener('resize', layoutPanel);
 
@@ -2605,8 +2867,41 @@ function initPanelSize() {
   layoutPanel();
 }
 
-function closeSidebar() { $('sidebar').classList.remove('open'); $('backdrop').classList.remove('open'); }
-function toggleSidebar() { const open = $('sidebar').classList.toggle('open'); $('backdrop').classList.toggle('open', open); }
+// Список разговоров на телефоне — выдвижной
+const drawer = () => matchMedia('(max-width: 800px)').matches;
+function showSidebar(open) {
+  $('sidebar').classList.toggle('open', open); $('backdrop').classList.toggle('open', open);
+  $('menu-btn').setAttribute('aria-expanded', String(open));
+}
+function closeSidebar() {
+  if ($('sidebar').contains(document.activeElement) && drawer()) $('menu-btn').focus(); // список скрывается — фокус не должен пропасть
+  showSidebar(false);
+}
+function toggleSidebar() {
+  if ($('sidebar').classList.contains('open')) return closeSidebar();
+  if (state.panel.max) sizePanel({ max: false }); // под развёрнутой панелью список не нажимается
+  showSidebar(true);
+}
+
+// Переписка, прижатая к низу, там и остаётся: когда растёт поле ввода, появляется полоска «Этот разговор видят», открывается
+// клавиатура телефона или догружается картинка. Отмотал вверх — не трогаем
+// Уведомления встают над полем ввода, какой бы высоты оно ни было; 0 — поля на экране нет или его закрыла панель
+function liftToast() {
+  document.documentElement.style.setProperty('--toast-up', chatHidden() ? '0px' : `${$('composer-wrap').offsetHeight}px`);
+}
+function initFeed() {
+  const feed = $('feed');
+  const size = () => `${feed.clientWidth} ${feed.clientHeight} ${feed.scrollHeight}`;
+  let known = '';
+  feed.addEventListener('scroll', () => {
+    if (size() !== known) return; // это не человек: браузер сам сдвинул переписку, когда поменялись её размеры
+    // Порог мал нарочно: сдвинулся вверх хоть на одно деление колёсика — значит, перечитывает, и набор текста не должен его уносить
+    feedStuck = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 8 && !feed.querySelector('.welcome');
+  }, { passive: true });
+  const watch = new ResizeObserver(() => { if (feedStuck) feed.scrollTop = feed.scrollHeight; known = size(); });
+  watch.observe(feed); watch.observe($('feed-inner'));
+  new ResizeObserver(liftToast).observe($('composer-wrap'));
+}
 
 // ─── Запуск ─────────────────────────────────────────────────────────────────
 function initStatic() {
@@ -2622,6 +2917,10 @@ function initStatic() {
   $('upload-btn').innerHTML = `${icon('upload', 14)}Загрузить`;
   $('services-btn').innerHTML = `${icon('grid', 16)}<span>Сервисы</span>`;
   $('services-close').innerHTML = icon('x', 20);
+  // Один Esc — один слой. Этот обработчик стоит раньше обработчиков окон: пока окно открыто, список под ним не трогаем
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('sidebar').classList.contains('open') && !openedModal()) closeSidebar();
+  });
   $('services-btn').addEventListener('click', openServices);
   $('services-close').addEventListener('click', closeServices);
   $('services-modal').addEventListener('mousedown', (e) => { if (e.target === e.currentTarget) closeServices(); });
@@ -2633,13 +2932,26 @@ function initStatic() {
   $('share-close').addEventListener('click', closeShare);
   $('share-modal').addEventListener('mousedown', (e) => { if (e.target === e.currentTarget) closeShare(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('share-modal').hidden) closeShare(); });
+  $('viewer-close').innerHTML = icon('x', 20);
+  $('viewer-close').addEventListener('click', closeViewer);
+  $('viewer-delete').innerHTML = icon('trash', 18);
+  $('viewer-download').innerHTML = `${icon('download', 16)}<span>Скачать</span>`;
+  $('viewer-modal').addEventListener('mousedown', (e) => { if (e.target === e.currentTarget) closeViewer(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('viewer-modal').hidden) closeViewer(); });
+  document.addEventListener('keydown', trapTab);
   initAgents();
 
   $('menu-btn').addEventListener('click', toggleSidebar);
   $('backdrop').addEventListener('click', closeSidebar);
+  initFeed();
   $('new-chat').addEventListener('click', newChat);
-  $('toggle-screen').addEventListener('click', () => togglePanel('screen'));
-  $('toggle-files').addEventListener('click', () => togglePanel('files'));
+  // Поверх панели выехал список разговоров — убираем его и показываем панель, иначе кажется, что кнопка не сработала
+  const headerPanel = (tab) => {
+    if (!drawer() || !$('sidebar').classList.contains('open')) return togglePanel(tab);
+    closeSidebar(); openPanel(tab);
+  };
+  $('toggle-screen').addEventListener('click', () => headerPanel('screen'));
+  $('toggle-files').addEventListener('click', () => headerPanel('files'));
   $('tab-screen').addEventListener('click', () => openPanel('screen'));
   $('tab-files').addEventListener('click', () => openPanel('files'));
   $('panel-close').addEventListener('click', closePanel);
@@ -2654,16 +2966,27 @@ function initStatic() {
   }
   renderModel();
   $('model-btn').addEventListener('click', () => toggleModelMenu());
+  window.addEventListener('resize', fitModelMenu); // телефон повернули при открытом меню
   document.addEventListener('mousedown', (e) => { if (!$('model-menu').hidden && !e.target.closest('.model-picker')) toggleModelMenu(false); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('model-menu').hidden) { toggleModelMenu(false); $('model-btn').focus(); } });
 
   const input = $('input');
-  input.addEventListener('input', autosize);
+  input.addEventListener('input', () => { autosize(); showHint(); });
+  // Открыли панель, потянули её край или повернули телефон — строк в поле стало больше или меньше
+  let inputWidth = 0;
+  new ResizeObserver(() => {
+    if (input.clientWidth === inputWidth) return;
+    inputWidth = input.clientWidth;
+    showHint(); // подсказка в поле зависит от его ширины
+    autosize();
+  }).observe(input);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(input.value); }
+    if ((e.key === 'Tab' || e.key === 'ArrowRight') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !input.value && hintText()) { e.preventDefault(); takeHint(); }
   });
   $('composer').addEventListener('submit', (e) => { e.preventDefault(); send(input.value); });
 
+  $('hint-btn').addEventListener('click', takeHint);
   $('attach-btn').addEventListener('click', () => $('attach-input').click());
   $('attach-input').addEventListener('change', (e) => { attach(e.target.files); e.target.value = ''; });
   $('upload-btn').addEventListener('click', () => $('upload-input').click());
@@ -2671,21 +2994,27 @@ function initStatic() {
   for (const view of ['talk', 'all']) $(`files-${view}`).addEventListener('click', () => { state.filesView = view; loadFiles(); });
 
   // Перетаскивание: на список файлов — в открытую папку, на переписку — приложить к сообщению
-  const dropZone = (node, onDrop, cls) => {
-    node.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); if (cls) node.classList.add(cls); } });
-    node.addEventListener('dragleave', () => cls && node.classList.remove(cls));
+  // canDrop: в копию чужого разговора загружать нельзя — не подсвечиваем и показываем «сюда нельзя»
+  const dropZone = (node, onDrop, cls, canDrop = () => true) => {
+    node.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      if (!canDrop()) e.dataTransfer.dropEffect = 'none'; else if (cls) node.classList.add(cls);
+    });
+    // Уход на вложенный элемент — ещё не уход с области: без проверки рамка мигала над каждой строкой
+    node.addEventListener('dragleave', (e) => { if (cls && !node.contains(e.relatedTarget)) node.classList.remove(cls); });
     node.addEventListener('drop', (e) => {
       if (!e.dataTransfer?.files?.length) return;
       e.preventDefault(); if (cls) node.classList.remove(cls);
       onDrop(e.dataTransfer.files);
     });
   };
-  dropZone($('body-files'), (files) => { if (!reading()) uploadToPanel(files); }, 'files-drop');
+  dropZone($('body-files'), (files) => { if (!reading()) uploadToPanel(files); }, 'files-drop', () => !reading());
   dropZone(document.querySelector('.chat'), attach);
 
   document.addEventListener('visibilitychange', () => {
     if (screenWanted()) connectScreen(); else disconnectScreen();
-    if (!document.hidden && state.currentId) scheduleRefetch(0);
+    if (!document.hidden) syncTurnSoon();
     if (!document.hidden) { loadShares(); loadAgents(); }
     checkVersion();
   });
@@ -2707,7 +3036,8 @@ function initStatic() {
 const PAGE_V = new URL(import.meta.url).searchParams.get('v');
 let pageOutdated = false;
 const quietForReload = () => !state.busy && !state.pendingUser && !state.asks.length && !dictation
-  && !$('input').value.trim() && !state.attachments.length && !(state.agentSetup && !state.agentSetup.sent); // вступление агента перезагрузка бы стёрла
+  && !$('input').value.trim() && !state.attachments.length && !openedModal() // открытый документ или окно перезагрузка бы закрыла
+  && !(state.agentSetup && !state.agentSetup.sent); // вступление агента перезагрузка бы стёрла
 async function checkVersion() {
   if (!PAGE_V) return;
   try {
@@ -2739,6 +3069,8 @@ async function boot() {
     $('user-name').textContent = name;
     $('avatar').textContent = (name.trim()[0] || '?').toUpperCase();
     $('user-chip').hidden = false;
+    $('user-chip').title = name;
+    $('logout-btn').title = `Выйти (${name})`;
   } catch {
     return fail('Нет связи с сервером', 'Проверьте интернет и попробуйте ещё раз.');
   }

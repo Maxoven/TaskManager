@@ -41,7 +41,7 @@ clean_exit() {
 }
 run_chromium() {
   clean_exit
-  exec chromium "$@"
+  exec /usr/local/lib/aiportal/chromium "$@" # /usr/bin/chromium — заглушка (chromium-guard.sh)
 }
 export -f clean_exit run_chromium
 keep chromium bash -c 'run_chromium "$@"' _ --no-sandbox --test-type --disable-dev-shm-usage --no-first-run --no-default-browser-check \

@@ -21,5 +21,7 @@ form.addEventListener('submit', async (e) => {
     error.hidden = false;
     submit.disabled = false;
     submit.textContent = 'Войти';
+    form.password.focus(); // пока кнопка была выключена, фокус пропал
+    form.password.select();
   }
 });

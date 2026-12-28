@@ -136,6 +136,14 @@
         "headers": {
           "Authorization": "Bearer {env:AIPORTAL_TOKEN}"
         }
+      },
+      "images": {
+        "type": "remote",
+        "url": "http://172.30.0.1:3210/mcp/images",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:AIPORTAL_TOKEN}"
+        }
       }
     }
   },

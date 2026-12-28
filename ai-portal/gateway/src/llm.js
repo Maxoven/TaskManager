@@ -1,6 +1,6 @@
 // Прокси моделей для сред: /deepseek/v1/chat/completions, /zai/v1/chat/completions и /giga/v1/chat/completions (GigaChat, через gigachat.js),
 // а также /mcp/taskmanager (Task Manager и почта), /mcp/web (поиск в интернете через DeepSeek), /mcp/sites (правка и выкладка
-// сайтов — только тем, кому включил администратор), /mcp/agents (агенты по расписанию) и выход сред на сайты (egress.js):
+// сайтов — только тем, кому включил администратор), /mcp/agents (агенты по расписанию), /mcp/images (картинки OpenAI) и выход сред на сайты (egress.js):
 // среды используют этот же порт как обычный веб-прокси.
 // Проверяет токен среды и модель из разрешённого списка, подставляет настоящий ключ, пишет расход по людям.
 const http = require('http');
@@ -14,8 +14,10 @@ const { handleTaskmanagerMcp } = require('./taskmanagerMcp');
 const { handleWebMcp } = require('./webMcp');
 const { handleSitesMcp } = require('./sitesMcp');
 const { handleAgentsMcp } = require('./agentsMcp');
+const { handleImagesMcp } = require('./imagesMcp');
 const egress = require('./egress');
 const gigachat = require('./gigachat');
+const { isSuggest } = require('./suggest');
 
 const MAX_BODY = 30 * 1024 * 1024;
 const ALLOWED_PATHS = new Set(['chat/completions']);
@@ -56,12 +58,23 @@ function usageScanner() {
   };
 }
 
-// Картинку, нарисованную моделью, кладём человеку в «Мои файлы/Картинки»; возвращаем путь от рабочей папки
-async function saveImage(userId, buffer) {
+// Картинку, нарисованную моделью, кладём человеку в «Мои файлы/Картинки»; возвращаем путь от рабочей папки.
+// Скобок и разметки в названии быть не должно: путь попадает в ![подпись](путь). Картинки, готовые в одну секунду, нумеруем.
+const savedNames = new Map(); // название → когда выдали
+function imageName(userId, name, ext) {
+  const d = new Date(Date.now() + 3 * 3600 * 1000).toISOString(); // московское время в названии
+  const title = String(name).normalize('NFC').replace(/[\u0000-\u001f\u007f/\\()[\]<>*_`~:"|?!#%]+/g, ' ').replace(/\s+/g, ' ').replace(/^[ .]+/, '').slice(0, 60).trim() || 'Картинка';
+  const stem = `${title} ${d.slice(0, 10)} ${d.slice(11, 19).replace(/:/g, '-')}`;
+  for (const [k, at] of savedNames) if (Date.now() - at > 5000) savedNames.delete(k);
+  let file = `${stem}.${ext}`;
+  for (let n = 2; savedNames.has(`${userId}/${file}`); n++) file = `${stem}-${n}.${ext}`;
+  savedNames.set(`${userId}/${file}`, Date.now());
+  return file;
+}
+async function saveImage(userId, buffer, { name = 'Картинка', ext = 'jpg' } = {}) {
   const ep = await containers.endpoint(userId);
   if (!ep) throw new Error('среда не запущена');
-  const d = new Date(Date.now() + 3 * 3600 * 1000).toISOString(); // московское время в названии
-  const where = `Мои файлы/Картинки/Картинка ${d.slice(0, 10)} ${d.slice(11, 19).replace(/:/g, '-')}.jpg`;
+  const where = `Мои файлы/Картинки/${imageName(userId, name, ext)}`;
   const r = await fetch(`http://${ep.ip}:4096/api/experimental/fs/write?path=${encodeURIComponent(`/home/user/workspace/${where}`)}`, {
     method: 'POST', body: buffer, signal: AbortSignal.timeout(30000),
     headers: { Authorization: 'Basic ' + Buffer.from(`opencode:${ep.password}`).toString('base64'), 'Content-Type': 'application/octet-stream' }
@@ -116,7 +129,7 @@ const bearer = (req) => verifyToken((req.headers.authorization || '').replace(/^
 
 async function handle(req, res) {
   if (egress.handleHttp(req, res)) return; // среда открывает сайт по http:// через прокси
-  if (req.url === '/mcp/taskmanager' || req.url === '/mcp/web' || req.url === '/mcp/sites' || req.url === '/mcp/agents') {
+  if (req.url === '/mcp/taskmanager' || req.url === '/mcp/web' || req.url === '/mcp/sites' || req.url === '/mcp/agents' || req.url === '/mcp/images') {
     const uid = bearer(req);
     if (uid === null) return send(res, 401, 'Неверный токен среды');
     containers.touch(uid);
@@ -124,6 +137,7 @@ async function handle(req, res) {
     try { raw = await readBody(req); } catch (e) { return send(res, e.status || 400, e.message); }
     if (req.url === '/mcp/sites') return handleSitesMcp(req, res, uid, raw);
     if (req.url === '/mcp/agents') return handleAgentsMcp(req, res, uid, raw);
+    if (req.url === '/mcp/images') return handleImagesMcp(req, res, uid, raw, { log: logUsage, saveImage });
     return req.url === '/mcp/web' ? handleWebMcp(req, res, uid, raw, logUsage) : handleTaskmanagerMcp(req, res, uid, raw);
   }
   const m = /^\/(deepseek|zai|giga)\/v1\/(.+?)(\?.*)?$/.exec(req.url);
@@ -156,6 +170,9 @@ async function handle(req, res) {
   if (provider.adapter !== 'gigachat' && !body.reasoning_effort && body.thinking?.type !== 'disabled') body.reasoning_effort = 'low';
   // Уровень размышлений, который OpenCode поставил по варианту модели у разговора (low / high), — в журнал расхода
   const effort = body.thinking?.type === 'disabled' ? { effort: 'none' } : body.reasoning_effort ? { effort: body.reasoning_effort } : {};
+  // Подсказка следующего сообщения (suggest.js): помечаем в журнале и ограничиваем длину. Остальное в запросе не меняем:
+  // с другим уровнем размышлений модель не узнаёт разговор и читает его мимо кеша
+  if (isSuggest(body)) { effort.kind = 'suggest'; body.max_tokens = 3000; }
   const ac = new AbortController();
   res.on('close', () => { if (!res.writableFinished) ac.abort(); });
 

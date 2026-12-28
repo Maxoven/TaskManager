@@ -23,6 +23,9 @@ const sitesAccess = require('./sitesAccess');
 const servicesNote = require('./servicesNote');
 const people = require('./people');
 const dictate = require('./dictate');
+const shares = require('./shares');
+const { suggest } = require('./suggest');
+const blockedProviders = () => [...emptyProviders(), ...limitedProviders().map(([id]) => id)];
 
 const COOKIE = 'aip_session';
 const SESSION_DAYS = 30;
@@ -245,16 +248,30 @@ const SAFE_SEGMENT = /^[^/\\\0]{1,200}$/;
 function workspacePath(dir, name) {
   const segments = [...String(dir || '').split('/').filter(Boolean), String(name || '')];
   if (!segments.length || segments.some(s => !SAFE_SEGMENT.test(s) || s === '.' || s === '..' || s.startsWith('.'))) return null;
+  segments.push(segments.pop().normalize('NFC')); // «й» и «ё» в названиях с Mac записаны двумя знаками — на диске держим один вид
   return `${WORKSPACE}/${segments.join('/')}`;
+}
+
+// Такой файл уже лежит с названием, записанным по-другому (загружен с Mac раньше) — пишем в него, а не рядом с ним
+async function sameName(ep, target) {
+  if (target === target.normalize('NFD')) return target;
+  const at = target.lastIndexOf('/'), dir = target.slice(WORKSPACE.length + 1, at); // пусто — сама рабочая папка
+  try {
+    const r = await fetch(`http://${ep.ip}:4096/api/fs/list${dir ? `?path=${encodeURIComponent(dir)}` : ''}`, { headers: { Authorization: basic(ep) }, signal: AbortSignal.timeout(10000) });
+    const names = r.ok ? ((await r.json())?.data || []).filter(e => e.type !== 'directory').map(e => String(e.path).split('/').pop()) : [];
+    const name = target.slice(at + 1);
+    return `${target.slice(0, at)}/${names.includes(name) ? name : names.find(n => n.normalize('NFC') === name) || name}`;
+  } catch { return target; }
 }
 
 // Записать файл из тела запроса в рабочую папку среды ep (своей или той, куда человека пустили писать)
 async function upload(ep, req, res) {
-  const target = workspacePath(req.query.dir, req.query.name);
+  let target = workspacePath(req.query.dir, req.query.name);
   if (!target) return res.status(400).json({ error: 'Недопустимое имя файла' });
   if (Number(req.headers['content-length'] || 0) > config.maxUploadMb * 1024 * 1024) {
     return res.status(413).json({ error: `Файл больше ${config.maxUploadMb} МБ` });
   }
+  target = await sameName(ep, target);
   try {
     const r = await fetch(`http://${ep.ip}:4096/api/experimental/fs/write?path=${encodeURIComponent(target)}`, {
       method: 'POST',
@@ -283,6 +300,48 @@ app.post('/api/files/upload', requireSession, async (req, res) => {
     console.error('[upload]', e.message);
     res.status(500).json({ error: 'Не получилось сохранить файл' });
   }
+});
+
+// Удалить файл или папку из своей рабочей папки. Только хозяин: гостю в чужом разговоре это не предлагаем и не разрешаем.
+// Папку, где лежит удаляемое, сверяем по настоящему пути: ссылка внутри рабочей папки не должна вывести за её пределы
+// (например, к файлам работающего сайта в /sites). Сама ссылка удаляется как ссылка.
+const REMOVE = `cd ${WORKSPACE} || exit 3
+for p in "$@"; do
+  dir=$(realpath -- "$(dirname -- "$p")" 2>/dev/null) || continue
+  case "$dir/" in ${WORKSPACE}/*) ;; *) exit 4 ;; esac
+  t="$dir/$(basename -- "$p")"
+  if [ -e "$t" ] || [ -L "$t" ]; then rm -rf -- "$t" || exit 6; exit 0; fi
+done
+exit 5`;
+app.delete('/api/files', requireSession, async (req, res) => {
+  const target = String(req.query.path || '');
+  const parts = target.split('/');
+  if (!target || target.length > 1000 || target.includes('\0') || parts.some(s => !s || s.startsWith('.'))) return res.status(400).json({ error: 'Недопустимое имя файла' });
+  try {
+    if (!(await containers.endpoint(req.session.uid))) return res.status(409).json({ state: 'asleep', error: 'Noos AI спит' });
+    containers.touchUser(req.session.uid);
+    // «й» и «ё» в названии бывают записаны одним знаком или двумя (файлы с Mac), а список разговора приводит их к одному виду
+    // (у папки и файла вид может быть разный: «Мои файлы» создаёт портал, а файл в ней — с Mac)
+    const forms = (s) => [s, s.normalize('NFC'), s.normalize('NFD')], cut = target.lastIndexOf('/') + 1;
+    const names = [...new Set([target, ...forms(target.slice(0, cut)).flatMap(dir => forms(target.slice(cut)).map(name => dir + name))])].map(p => `./${p}`);
+    const { code, stderr } = await containers.exec(req.session.uid, ['sh', '-c', REMOVE, 'sh', ...names]);
+    if (code === 5) return res.status(404).json({ error: 'Этого файла уже нет.' });
+    if (code !== 0) { console.error('[удаление]', req.session.uid, code, stderr.slice(0, 200)); return res.status(500).json({ error: 'Не получилось удалить. Попробуйте ещё раз.' }); }
+    // Не ждём: копия может как раз сниматься, а это до минут
+    shares.dropFile(Number(req.session.uid), target).catch(e => console.error('[удаление] копии:', e.message));
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('[удаление]', e.message);
+    res.status(500).json({ error: 'Не получилось удалить. Попробуйте ещё раз.' });
+  }
+});
+
+// Подсказка следующего сообщения (suggest.js). Не вышло — просто пусто: без подсказки можно обойтись
+app.post('/api/suggest/:sid', requireSession, async (req, res) => {
+  try {
+    const ep = /^[A-Za-z0-9_-]{1,80}$/.test(req.params.sid) && await containers.endpoint(req.session.uid);
+    res.json(ep ? await suggest(Number(req.session.uid), ep, req.params.sid, blockedProviders()) : { text: '' });
+  } catch (e) { console.error('[подсказка]', e.message); res.json({ text: '' }); }
 });
 
 // ─── Диктовка ───────────────────────────────────────────────────────────────
@@ -386,7 +445,7 @@ require('./agentsRoutes')(app, { requireSession, json, containers });
 
 // ─── Поделиться разговором ──────────────────────────────────────────────────
 require('./shareRoutes')(app, { requireSession, json, containers, people });
-const guest = require('./guestRoutes')(app, { requireSession, readSession, containers, people, proxy, basic, upload, publicUrl: config.publicUrl });
+const guest = require('./guestRoutes')(app, { suggest: (id, ep, sid) => suggest(id, ep, sid, blockedProviders()), requireSession, readSession, containers, people, proxy, basic, upload, publicUrl: config.publicUrl });
 
 app.use('/api/oc', requireSession, async (req, res) => {
   if (!OC_ALLOWED.some(([method, re]) => method === req.method && re.test(req.path))) {

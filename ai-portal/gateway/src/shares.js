@@ -223,7 +223,9 @@ function talkOf(raw) {
   return { direct: [...direct], text: text.normalize('NFC') };
 }
 
-// Все файлы рабочей папки (без скрытых и служебных)
+// Все файлы рабочей папки (без скрытых и служебных). Пути — ровно как на диске: «й» и «ё» в названиях с Mac записаны двумя
+// знаками, и по приведённому к одному виду имени (nfc) такой файл не открыть. Приводим только при сравнении.
+const nfc = (file) => file.normalize('NFC');
 async function workspaceFiles(ep) {
   const files = [];
   const dirs = [''];
@@ -232,8 +234,8 @@ async function workspaceFiles(ep) {
     let list;
     try { list = await ocJson(ep, `/fs/list${dir ? `?path=${encodeURIComponent(dir)}` : ''}`); } catch { continue; }
     for (const entry of (Array.isArray(list?.data) ? list.data : [])) {
-      const file = workspaceFile(String(entry?.path || '').replace(/\/$/, ''));
-      if (!file) continue;
+      const file = String(entry?.path || '').replace(/\/$/, '').replace(/^(\.\/)+/, '');
+      if (!workspaceFile(file)) continue;
       if (entry.type === 'directory') dirs.push(file);
       else if (files.length < MAX_TREE) files.push(file);
     }
@@ -247,8 +249,8 @@ const WORD = /[\p{L}\p{N}]/u;
 async function namedIn(files, text) {
   const needles = [];
   for (const file of files) {
-    const name = file.split('/').pop();
-    if (file.includes('/')) needles.push({ file, needle: file });
+    const full = nfc(file), name = full.split('/').pop();
+    if (file.includes('/')) needles.push({ file, needle: full });
     if (name.length >= 4 && /\.[^.\s]{1,8}$/.test(name)) needles.push({ file, needle: name });
   }
   needles.sort((a, b) => b.needle.length - a.needle.length);
@@ -273,8 +275,8 @@ const fileName = (file) => crypto.createHash('sha1').update(file).digest('hex');
 
 // Скачать файл из рабочей папки в dir. Не изменился с прошлой копии (old) — берём прошлый, не скачивая заново.
 // Возвращает запись для описания копии; null — файла нет; big — есть, но в копию не помещается.
-async function copyFile(ep, file, dir, old, oldDir, room, limit) {
-  const encoded = file.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+async function copyFile(ep, file, real, dir, old, oldDir, room, limit) {
+  const encoded = real.split('/').filter(Boolean).map(encodeURIComponent).join('/');
   const r = await fetch(`http://${ep.ip}:4096/api/fs/read/${encoded}`, { headers: { Authorization: basic(ep) }, signal: AbortSignal.timeout(180000) });
   if (!r.ok) { await r.body?.cancel().catch(() => {}); return null; }
   const etag = r.headers.get('etag') || '';
@@ -285,7 +287,7 @@ async function copyFile(ep, file, dir, old, oldDir, room, limit) {
     try {
       await fsp.link(path.join(oldDir, old.name), target).catch(() => fsp.copyFile(path.join(oldDir, old.name), target));
       return { path: file, name, size: old.size, etag };
-    } catch { /* прошлой копии файла нет — скачаем */ return copyFile(ep, file, dir, null, oldDir, room, limit); }
+    } catch { /* прошлой копии файла нет — скачаем */ return copyFile(ep, file, real, dir, null, oldDir, room, limit); }
   }
   const max = Math.min(limit, room);
   if (Number(r.headers.get('content-length') || 0) > max) { await r.body?.cancel().catch(() => {}); return { path: file, big: true }; }
@@ -301,8 +303,9 @@ async function copyFile(ep, file, dir, old, oldDir, room, limit) {
   return { path: file, name, size, etag };
 }
 
-// Собрать файлы копии в dir: картинки из ответов (они нужны самой переписке) и файлы разговора
-async function copyFiles(ep, images, documents, dir, old, oldDir) {
+// Собрать файлы копии в dir: картинки из ответов (они нужны самой переписке) и файлы разговора.
+// В копии пути приведены к одному виду; disk — как тот же файл записан на диске
+async function copyFiles(ep, images, documents, disk, dir, old, oldDir) {
   await fsp.rm(dir, { recursive: true, force: true });
   await fsp.mkdir(dir, { recursive: true });
   const before = new Map((old || []).map(f => [f.path, f]));
@@ -311,7 +314,7 @@ async function copyFiles(ep, images, documents, dir, old, oldDir) {
   const order = [...images.map(file => [file, MAX_IMAGE_BYTES]), ...documents.filter(f => !images.includes(f)).map(file => [file, MAX_FILE_BYTES])];
   for (const [file, limit] of order.slice(0, MAX_FILES)) {
     try {
-      const entry = await copyFile(ep, file, dir, before.get(file), oldDir, room, limit);
+      const entry = await copyFile(ep, file, disk.get(file) || file, dir, before.get(file), oldDir, room, limit);
       if (!entry) continue; // файла уже нет или среда не ответила
       if (entry.size) room -= entry.size;
       saved.push(entry);
@@ -327,8 +330,8 @@ async function talkFiles(ep, sessionId) {
   const { messages, raw } = await readSession(ep, sessionId);
   const talk = talkOf(raw);
   const all = await workspaceFiles(ep);
-  const picked = new Set([...imageFiles(messages).map(f => f.normalize('NFC')), ...talk.direct, ...await namedIn(all, talk.text)]);
-  return all.filter(f => picked.has(f));
+  const picked = new Set([...imageFiles(messages), ...talk.direct, ...await namedIn(all, talk.text)].map(nfc));
+  return all.filter(f => picked.has(nfc(f)));
 }
 
 async function snapshot(meta, ep) {
@@ -338,9 +341,11 @@ async function snapshot(meta, ep) {
   const dir = dirOf(meta.id);
   await fsp.mkdir(dir, { recursive: true });
   const talk = talkOf(raw);
-  const named = await namedIn(await workspaceFiles(ep), talk.text);
-  const documents = [...new Set([...talk.direct, ...named])];
-  const files = await copyFiles(ep, imageFiles(messages), documents, path.join(dir, 'files.new'), meta.files, path.join(dir, 'files'));
+  const all = await workspaceFiles(ep), pictures = imageFiles(messages);
+  const documents = [...new Set([...talk.direct, ...await namedIn(all, talk.text)].map(nfc))];
+  // Если рядом лежат оба вида одного названия, берём приведённый: он новее (index.js, загрузка)
+  const disk = new Map([...pictures, ...all.sort((a, b) => (a === nfc(a)) - (b === nfc(b)))].map(f => [nfc(f), f]));
+  const files = await copyFiles(ep, [...new Set(pictures.map(nfc))], documents, disk, path.join(dir, 'files.new'), meta.files, path.join(dir, 'files'));
   await fsp.writeFile(path.join(dir, 'messages.json.tmp'), body);
   await fsp.rename(path.join(dir, 'messages.json.tmp'), path.join(dir, 'messages.json'));
   await fsp.rm(path.join(dir, 'files'), { recursive: true, force: true });
@@ -418,6 +423,22 @@ function refresh(ownerId, ep, sessionId, seenBy) {
   });
 }
 
+// Владелец удалил файл или папку — убираем их и из копий, не дожидаясь следующего ответа помощника. Встаём в очередь ко всем
+// его копиям и смотрим список уже там: копия могла сниматься как раз сейчас и успеть забрать файл до удаления
+async function dropFile(ownerId, target) {
+  const wanted = nfc(target);
+  const gone = (f) => nfc(f.path) === wanted || nfc(f.path).startsWith(`${wanted}/`);
+  const mine = [...index.values()].filter(m => m.ownerId === ownerId).map(m => m.sessionId);
+  const pending = [...queues.keys()].filter(k => k.startsWith(`${ownerId}:`)).map(k => k.slice(`${ownerId}:`.length));
+  await Promise.all([...new Set([...mine, ...pending])].map(sessionId => inQueue(`${ownerId}:${sessionId}`, async () => {
+    const existing = findMine(ownerId, sessionId);
+    const files = existing?.files || [];
+    if (!files.some(gone)) return;
+    await commit({ ...existing, files: files.filter(f => !gone(f)) });
+    for (const f of files.filter(gone)) if (f.name) await fsp.rm(path.join(dirOf(existing.id), 'files', f.name), { force: true });
+  })));
+}
+
 function unshare(ownerId, sessionId) {
   return inQueue(`${ownerId}:${sessionId}`, async () => {
     const existing = findMine(ownerId, sessionId);
@@ -471,7 +492,7 @@ async function open(id, userId) {
 // Файл из копии. type есть только у картинок: их показывает сама переписка, остальное отдаётся на скачивание.
 function fileOf(id, userId, file) {
   const meta = allowed(id, userId);
-  const saved = (meta.files || []).find(f => f.path === file && f.name);
+  const saved = (meta.files || []).find(f => nfc(f.path) === nfc(String(file)) && f.name);
   if (!saved) throw new ShareError('Файл не найден.', 404);
   return { file: path.join(dirOf(id), 'files', saved.name), name: String(file).split('/').pop(), type: IMAGE_TYPES[String(file).split('.').pop().toLowerCase()] };
 }
@@ -490,4 +511,4 @@ function leave(id, userId) {
   });
 }
 
-module.exports = { ShareError, listFor, share, refresh, unshare, open, writable, watchWriter, hasWriters, fileOf, leave, talkFiles };
+module.exports = { ShareError, listFor, share, refresh, dropFile, unshare, open, writable, watchWriter, hasWriters, fileOf, leave, talkFiles };

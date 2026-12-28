@@ -21,7 +21,7 @@ const authorMark = (name, email) => {
   return /^[^\s\[\]|<>]{3,120}$/.test(address) && address.includes('@') ? `[[от: ${who} | ${address}]]` : `[[от: ${who}]]`;
 };
 
-module.exports = function guestRoutes(app, { requireSession, readSession, containers, people, proxy, basic, upload, publicUrl }) {
+module.exports = function guestRoutes(app, { suggest, requireSession, readSession, containers, people, proxy, basic, upload, publicUrl }) {
   const fail = (res, e, where) => {
     if (e instanceof shares.ShareError) return res.status(e.status).json({ error: e.message });
     console.error('[guest]', where, e.message);
@@ -90,6 +90,11 @@ module.exports = function guestRoutes(app, { requireSession, readSession, contai
   });
 
   app.post('/api/shared/:id/files/upload', requireSession, route('upload', (req, res, { ep }) => upload(ep, req, res)));
+
+  // Подсказка следующего сообщения — та же, что у владельца: придумывается один раз на ответ
+  app.post('/api/shared/:id/suggest', requireSession, route('suggest', async (req, res, { meta, ep }) => {
+    res.json(await suggest(meta.ownerId, ep, meta.sessionId).catch(() => ({ text: '' })));
+  }));
 
   // В разговоре, где вместе с владельцем пишут гости, его сообщения тоже получают подпись «[[от: Имя | адрес]]»:
   // помощник у каждого сообщения видит автора и не приписывает «я», «моя почта» одного человека другому.

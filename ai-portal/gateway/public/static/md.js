@@ -2,28 +2,37 @@
 // затем размечаются абзацы, списки, таблицы, код и ссылки (только http/https).
 // Картинки показываются только из файлов человека: ![подпись](Мои файлы/Картинки/x.jpg) → <img data-file="…">,
 // саму картинку подгружает portal.js. Картинки с чужих сайтов не загружаются.
-const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 const IMAGE_FILE = /\.(jpe?g|png|gif|webp)$/i;
 
+// Готовые теги дальнейшие правила видеть не должны: иначе адрес внутри href разметится ещё раз, закроет кавычку, и остаток
+// адреса станет атрибутом — например, onmouseover со скриптом. Поэтому картинки, код и ссылки сначала заменяются
+// служебными знаками \u0000–\u0003 (в самом тексте их вырезаем, в адреса не пускаем), а теги подставляются в конце.
 function inline(text) {
-  const codes = []; const images = [];
-  const source = text.replace(/!\[([^\]\n]*)\]\(([^)\n]+)\)/g, (m, alt, src) => {
+  const codes = [], images = [], links = [];
+  const source = text.replace(/[\u0000-\u0003]/g, '').replace(/!\[([^\]\n]*)\]\(([^)\n]+)\)/g, (m, alt, src) => {
     const file = src.trim().replace(/^\.\//, '');
     if (/^[a-z][a-z0-9+.-]*:/i.test(file) || file.startsWith('/') || file.split('/').includes('..') || !IMAGE_FILE.test(file)) return m;
     images.push({ alt, file });
     return `\u0001${images.length - 1}\u0001`;
   });
-  let s = esc(source).replace(/`([^`\n]+)`/g, (m, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
-  s = s
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
+  // Ссылки ищем в исходном тексте, а экранируем при подстановке. Голый адрес кончается перед «[текст](адрес)», если тот приклеен к нему
+  const open = (href) => `\u0002${links.push(href) - 1}\u0002`;
+  const marked = source
+    .replace(/`([^`\n]+)`/g, (m, c) => `\u0000${codes.push(c) - 1}\u0000`)
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\u0000-\u0003]+)\)|(^|[\s(])(https?:\/\/(?:(?!\[[^\]\n]+\]\(https?:)[^\s<>")\u0000-\u0003])+(?<![.,;:!?']))/g,
+      (m, label, href, before, bare) => (href ? `${open(href)}${label}\u0003` : `${before}${open(bare)}\u0002${links.length - 1}\u0002\u0003`));
+  return esc(marked)
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
     .replace(/(^|[^*\w])\*([^*\n]+)\*(?![*\w])/g, '$1<em>$2</em>')
-    .replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
-  return s.replace(/\u0000(\d+)\u0000/g, (m, i) => `<code>${codes[Number(i)]}</code>`)
-    .replace(/\u0001(\d+)\u0001/g, (m, i) => `<img class="md-image" data-file="${esc(images[Number(i)].file)}" alt="${esc(images[Number(i)].alt || 'Картинка')}">`);
+    .replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
+    // Два номера подряд — голый адрес: он же и подпись ссылки
+    .replace(/\u0002(\d+)\u0002(?:\u0002\d+\u0002)?/g, (m, i) => `<a href="${esc(links[i])}" target="_blank" rel="noopener noreferrer">${/\u0002\u0002/.test(m) ? esc(links[i]) : ''}`)
+    .replace(/\u0003/g, '</a>')
+    .replace(/\u0000(\d+)\u0000/g, (m, i) => `<code>${esc(codes[i])}</code>`)
+    .replace(/\u0001(\d+)\u0001/g, (m, i) => `<img class="md-image" data-file="${esc(images[i].file)}" alt="${esc(images[i].alt || 'Картинка')}">`);
 }
 
 const cells = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());

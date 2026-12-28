@@ -12,9 +12,14 @@
     main { max-width: 720px; margin: 0 auto; padding: 48px 20px 64px; }
     h1 { font-size: 28px; margin: 0 0 8px; }
     h2 { font-size: 18px; margin: 32px 0 8px; }
-    p, li { color: var(--color-text); }
+    /* tokens.css сбрасывает отступы и маркеры — без них абзацы и пункты списков сливались в один текст */
+    p, ul { margin: 0 0 12px; }
+    ul { padding-left: 1.3em; list-style: disc; }
+    li + li { margin-top: 6px; }
+    p, li { color: var(--color-text); overflow-wrap: break-word; }
+    @media (max-width: 480px) { main { padding: 28px 16px 48px; } h1 { font-size: 22px; } }
     .muted { color: var(--color-text-muted); }
-    a { color: var(--color-primary, inherit); }
+    a { color: var(--color-primary-text, inherit); text-decoration: underline; }
   </style>
 </head>
 <body>
