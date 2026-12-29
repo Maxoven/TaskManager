@@ -2767,6 +2767,7 @@ function layoutPanel() {
     bar.setAttribute('aria-valuetext', max ? 'На всю ширину' : `${Math.round(now / total * 100)}% ширины окна`);
   }
   renderBack();
+  syncMenuBtn();
   refitScreen();
   liftToast();
 }
@@ -2867,20 +2868,39 @@ function initPanelSize() {
   layoutPanel();
 }
 
-// Список разговоров на телефоне — выдвижной
+// Список разговоров на телефоне — выдвижной (класс open), на компьютере стоит сбоку, и его можно скрыть (side-off).
+// Скрытым он остаётся и после перезагрузки: выбор помним в этом браузере
+const SIDE_KEY = 'aip_side_off';
 const drawer = () => matchMedia('(max-width: 800px)').matches;
+const sideOff = () => document.querySelector('.layout').classList.contains('side-off');
+// Виден ли список сейчас: на компьютере его закрывает и развёрнутая панель
+const sideShown = () => (drawer() ? $('sidebar').classList.contains('open') : !sideOff() && !(state.panel.open && state.panel.max));
+function syncMenuBtn() {
+  const shown = sideShown();
+  $('menu-btn').setAttribute('aria-expanded', String(shown));
+  $('menu-btn').title = shown ? 'Скрыть разговоры' : 'Показать разговоры';
+}
 function showSidebar(open) {
   $('sidebar').classList.toggle('open', open); $('backdrop').classList.toggle('open', open);
-  $('menu-btn').setAttribute('aria-expanded', String(open));
+  syncMenuBtn();
+}
+function setSideOff(off) {
+  document.querySelector('.layout').classList.toggle('side-off', off);
+  try { if (off) localStorage.setItem(SIDE_KEY, '1'); else localStorage.removeItem(SIDE_KEY); } catch { /* приватный режим */ }
+  layoutPanel(); // переписке стало шире или теснее — панель подстраивается
+}
+function restoreSideOff() {
+  try { document.querySelector('.layout').classList.toggle('side-off', localStorage.getItem(SIDE_KEY) === '1'); } catch { /* приватный режим */ }
 }
 function closeSidebar() {
   if ($('sidebar').contains(document.activeElement) && drawer()) $('menu-btn').focus(); // список скрывается — фокус не должен пропасть
   showSidebar(false);
 }
 function toggleSidebar() {
-  if ($('sidebar').classList.contains('open')) return closeSidebar();
-  if (state.panel.max) sizePanel({ max: false }); // под развёрнутой панелью список не нажимается
-  showSidebar(true);
+  const shown = sideShown();
+  if (shown && drawer()) return closeSidebar();
+  if (!shown && state.panel.max) sizePanel({ max: false }); // под развёрнутой панелью список не нажимается
+  if (drawer()) showSidebar(true); else setSideOff(shown);
 }
 
 // Переписка, прижатая к низу, там и остаётся: когда растёт поле ввода, появляется полоска «Этот разговор видят», открывается
@@ -2941,6 +2961,7 @@ function initStatic() {
   document.addEventListener('keydown', trapTab);
   initAgents();
 
+  restoreSideOff();
   $('menu-btn').addEventListener('click', toggleSidebar);
   $('backdrop').addEventListener('click', closeSidebar);
   initFeed();

@@ -98,12 +98,18 @@ input:focus, textarea:focus { outline: none; border-color: var(--color-focus); b
 .avatar { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 999px;
   font-size: .6875rem; font-weight: var(--weight-semibold); background: var(--avatar-0-bg); color: var(--avatar-0-fg); flex-shrink: 0; }
 .btn-logout { gap: 6px; min-height: var(--control-height-sm); padding: 0 var(--space-3); font-size: var(--text-sm); }
-.menu-btn { display: none; }
+.menu-btn { flex-shrink: 0; }
 
-.layout { flex: 1; min-height: 0; display: flex; position: relative; }
+/* --side-w — сколько места занимает список разговоров: от него считается ширина панели */
+.layout { --side-w: 264px; flex: 1; min-height: 0; display: flex; position: relative; }
 
 /* ── Список разговоров ── */
-.sidebar { width: 264px; flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--color-border); background: var(--color-surface); }
+.sidebar { width: var(--side-w); flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--color-border); background: var(--color-surface); }
+/* Список скрыт кнопкой в шапке. На телефоне он выдвижной и этой настройки не слушает */
+@media not all and (max-width: 800px) {
+  .layout.side-off { --side-w: 0px; }
+  .side-off .sidebar { display: none; }
+}
 .sidebar-top { padding: var(--space-4) var(--space-3) var(--space-3); }
 .sidebar-top .btn-primary { width: 100%; }
 .sidebar-label { padding: var(--space-2) var(--space-4); font-size: var(--text-xs); font-weight: var(--weight-semibold); letter-spacing: .04em; text-transform: uppercase; color: var(--color-text-muted); }
@@ -299,8 +305,8 @@ input:focus, textarea:focus { outline: none; border-color: var(--color-focus); b
 
 /* ── Правая панель ── */
 /* --panel-w — ширина, которую человек выбрал сам (ставит portal.js); пока не выбирал — обычная.
-   684px = список разговоров 264 + переписка 420 (CHAT_MIN в portal.js): в окне 1100–1300 переписке иначе оставалось 330–400px */
-.panel { position: relative; width: var(--panel-w, max(360px, min(46%, 760px, 100% - 684px))); flex-shrink: 0; display: flex; flex-direction: column; border-left: 1px solid var(--color-border); background: var(--color-surface); }
+   Вычитаем список разговоров (264, скрытый — 0) и переписку 420 (CHAT_MIN в portal.js): в окне 1100–1300 переписке иначе оставалось 330–400px */
+.panel { position: relative; width: var(--panel-w, max(360px, min(46%, 760px, 100% - var(--side-w) - 420px))); flex-shrink: 0; display: flex; flex-direction: column; border-left: 1px solid var(--color-border); background: var(--color-surface); }
 /* Развёрнутая панель закрывает всё под шапкой: облачному браузеру нужно как можно больше места */
 .panel.max { position: absolute; inset: 0; width: auto; z-index: calc(var(--z-header) - 1); border-left: 0; box-shadow: none; }
 /* Ручка ширины на левом краю: видна тонкая линия с «язычком», а зона захвата шире, чтобы в неё легко попасть */
@@ -465,8 +471,8 @@ article.viewer-text { white-space: normal; }
 .backdrop { display: none; }
 
 @media (max-width: 1100px) {
-  /* Обычная ширина закрывает ровно переписку: список разговоров (264px) остаётся виден целиком, а не обрезан краем панели */
-  .panel { position: fixed; inset: var(--header-height) 0 0 auto; width: min(100%, var(--panel-w, calc(100% - 264px))); z-index: calc(var(--z-header) - 1); box-shadow: var(--shadow-lg); }
+  /* Обычная ширина закрывает ровно переписку: список разговоров (--side-w) остаётся виден целиком, а не обрезан краем панели */
+  .panel { position: fixed; inset: var(--header-height) 0 0 auto; width: min(100%, var(--panel-w, calc(100% - var(--side-w)))); z-index: calc(var(--z-header) - 1); box-shadow: var(--shadow-lg); }
   .panel.max { position: fixed; inset: var(--header-height) 0 0 0; }
   /* Панель лежит поверх переписки: вместо крестика — кнопка, которая говорит, куда вернёт */
   .panel-back { display: inline-flex; }
@@ -475,7 +481,6 @@ article.viewer-text { white-space: normal; }
 /* Имя и подписи кнопок вместе в шапку уже не помещаются — от имени остаётся кружок */
 @media (max-width: 1000px) { .user-chip-name { display: none; } .user-chip { padding: 4px; } }
 @media (max-width: 800px) {
-  .menu-btn { display: inline-flex; }
   /* Список выезжает поверх открытой панели. Закрытый — visibility: hidden, чтобы в него не попадали с клавиатуры */
   .sidebar { position: fixed; inset: var(--header-height) auto 0 0; z-index: calc(var(--z-header) + 1); width: min(86%, 320px); box-shadow: var(--shadow-lg);
     transform: translateX(-102%); visibility: hidden; transition: transform var(--dur) var(--ease-out), visibility 0s linear var(--dur); }
@@ -661,9 +666,9 @@ article.viewer-text { white-space: normal; }
 .agent-add[aria-disabled="true"], .agent-list-head .btn-primary[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 .agent-list-head .btn-primary[aria-disabled="true"]:hover { background: var(--color-primary); }
 .agent-hint { padding-top: 0; font-size: var(--text-xs); line-height: var(--leading-snug); }
-/* Кнопка списка на телефоне: точка — у агентов есть новое */
+/* Кнопка списка: точка — у агентов есть новое. Пока список на экране, новое видно в нём самом */
 .menu-btn.has-news { position: relative; }
-.menu-btn.has-news::after { content: ''; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: var(--radius-full);
+.menu-btn.has-news:not([aria-expanded="true"])::after { content: ''; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: var(--radius-full);
   background: var(--status-info-solid); box-shadow: 0 0 0 2px var(--color-surface); }
 
 /* Страница агента и обзор */
